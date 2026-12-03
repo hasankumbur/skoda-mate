@@ -181,6 +181,10 @@ The API returns **one live reading per request** and a short command list. It ha
   Times are accurate to the poll interval. Very short trips appear only as an odometer jump (marked **≈**). There is no
   route line, because the car reports no position while driving. Gaps in the readings leave the charge curve open; the
   energy comes from the rise in battery level, and an unseen end is estimated from the last reading (marked **≈**).
+  A sleeping car's last report, repeated by Škoda at every poll, counts once, at the time the car made it: its power is
+  not added up again, a charge ends after its last real "charging" report, and hours of silence between two "charging"
+  reports (an energy manager that paused when there was no longer enough sun and resumed the next day) make two
+  charges, not one.
 - **Restarts do not poll early:** Mate waits the normal interval since its last request.
 - **Quota: about 20 requests per hour per car.** Parked: every 20 minutes. Charging, climatising or driving: every 5
   minutes, but only while the car keeps reporting. A car that falls asleep during or right after a charge stops

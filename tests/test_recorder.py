@@ -148,7 +148,81 @@ def test_repair_leaves_charges_without_gaps_alone():
     recorder.ingest(conn, vid, snap(t(10, 30), 26, charge_state="READY_FOR_CHARGING"))
     before = dict(conn.execute("SELECT * FROM charges").fetchone())
     assert recorder.repair_charge_gaps(conn) == 0
+    assert recorder.repair_repeated_reports(conn) == 0
     assert dict(conn.execute("SELECT * FROM charges").fetchone()) == before
+
+
+def asleep_day(conn, vid):
+    """2026-12-01, solar surplus: evcc pauses when there is no longer enough sun, the car falls asleep with
+    "charging, 3 kW" in its last report (13:52), and Škoda hands that report back at every poll until the car next
+    reports at 16:13."""
+    recorder.ingest(conn, vid, charging(t(13, 30), 74, 3.0, captured_at="2026-01-01T13:30:00Z"))
+    recorder.ingest(conn, vid, charging(t(13, 52), 75, 3.0, captured_at="2026-01-01T13:52:30.848Z"))
+    for m in range(0, 140, 20):
+        recorder.ingest(conn, vid, charging(f"2026-01-01T{14 + m // 60:02d}:{m % 60:02d}:00+00:00", 75, 3.0,
+                                            captured_at="2026-01-01T13:52:30.848Z"))
+    recorder.ingest(conn, vid, snap(t(16, 15), 77, charge_state="READY_FOR_CHARGING", captured_at="2026-01-01T16:13:00Z"))
+
+
+def test_a_sleeping_cars_repeated_charging_report_adds_no_energy():
+    conn, vid = make(58.0)
+    asleep_day(conn, vid)
+    c = conn.execute("SELECT * FROM charges").fetchone()
+    eff = recorder._efficiency(conn, vid)
+    # 13:30-13:52 at 3 kW, then the hours without a report from the rise in battery level (75 -> 77 %)
+    expected = 22.5 / 60 * 3.0 + 2 * 58 / 100 / eff
+    assert abs(c["energy_kwh"] - expected) < 1e-6  # before: 3 kW counted for every repeated poll, about 7 kWh more
+    # it ended when the rise from the last report's power was done, not when the car next reported
+    assert c["end_estimated"] == 1 and "2026-01-01T13:52:30+00:00" < c["ended_at"] < t(14, 30)
+    assert c["ended_at"].endswith("+00:00") and "." not in c["ended_at"]  # Mate's own time format
+
+
+def test_a_repeated_old_level_does_not_look_like_a_charge_nobody_watched():
+    """Seen live: the 13:52 level (75 %) repeated at the 16:07 poll, then 77 and 78 % reported: inferred as a charge from
+    16:07, although that rise belongs to the measured charge before it."""
+    conn, vid = make(58.0)
+    asleep_day(conn, vid)
+    recorder.ingest(conn, vid, snap(t(16, 35), 78, charge_state="READY_FOR_CHARGING", captured_at="2026-01-01T16:14:28.968Z"))
+    recorder.infer_charges(conn, vid)
+    assert [r["source"] for r in conn.execute("SELECT source FROM charges")] == ["detected"]
+
+
+def test_hours_of_silence_between_two_charging_reports_split_the_charge():
+    """Evcc resumes the next day and the car's next report says "charging" again: that is a new charge, not one of 21 h."""
+    conn, vid = make(58.0)
+    recorder.ingest(conn, vid, charging(t(13), 70, 3.0, captured_at="2026-01-01T13:00:00Z"))
+    recorder.ingest(conn, vid, charging(t(13, 30), 72, 3.0, captured_at="2026-01-01T13:30:00Z"))
+    recorder.ingest(conn, vid, charging(t(18), 72, 3.0, captured_at="2026-01-01T13:30:00Z"))  # asleep: the same report
+    recorder.ingest(conn, vid, charging("2026-01-02T10:40:00+00:00", 72, 3.0, captured_at="2026-01-01T13:30:00Z"))  # still
+    recorder.ingest(conn, vid, charging("2026-01-02T11:00:00+00:00", 74, 3.0, captured_at="2026-01-02T10:59:00Z"))
+    first, second = conn.execute("SELECT * FROM charges ORDER BY id").fetchall()
+    assert first["ended_at"] == "2026-01-01T13:30:00+00:00" and first["end_soc"] == 72
+    assert abs(first["energy_kwh"] - 1.5) < 1e-6  # half an hour at 3 kW, nothing for the night
+    assert second["started_at"] == "2026-01-02T11:00:00+00:00" and second["ended_at"] is None and second["start_soc"] == 72
+
+
+def test_charges_with_a_repeated_report_are_repaired_once():
+    """Recorded before repeats were recognised: the stored readings are replayed over the car's own reports."""
+    conn, vid = make(58.0)
+    rows = [("13:30:00", "13:30:00Z", 74, 1, 3.0), ("13:52:00", "13:52:30Z", 75, 1, 3.0)]
+    rows += [(f"{14 + m // 60:02d}:{m % 60:02d}:00", "13:52:30Z", 75, 1, 3.0) for m in range(0, 140, 20)]
+    rows += [("16:15:00", "16:13:00Z", 77, 0, 0.0)]
+    for rec, cap, soc, ch, kw in rows:
+        conn.execute("INSERT INTO snapshots(vehicle_id, recorded_at, captured_at, soc, charging, charge_power_kw, charge_state) "
+                     "VALUES(?,?,?,?,?,?,?)", (vid, f"2026-01-01T{rec}+00:00", f"2026-01-01T{cap}", soc, ch, kw,
+                                               "CHARGING" if ch else "READY_FOR_CHARGING"))
+    conn.execute("INSERT INTO charges(vehicle_id, started_at, ended_at, start_soc, end_soc, energy_kwh, energy_battery_kwh, "
+                 "duration_min, source) VALUES(?,?,?,?,?,?,?,?,'detected')",
+                 (vid, t(13, 30), t(16, 15), 74, 77, 8.35, 1.74, 165))  # what the old rules made of it
+    conn.execute("INSERT INTO events(vehicle_id, at, kind, detail) VALUES(?,?,'charge_end','8.3 kWh')", (vid, t(16, 15)))
+    assert recorder.repair_repeated_reports(conn) == 1
+    c = conn.execute("SELECT * FROM charges").fetchone()
+    expected = 22.5 / 60 * 3.0 + 2 * 58 / 100 / recorder._efficiency(conn, vid)
+    assert abs(c["energy_kwh"] - expected) < 1e-6 and c["end_estimated"] == 1 and c["ended_at"] < t(14, 30)
+    assert conn.execute("SELECT at FROM events WHERE kind='charge_end'").fetchone()[0] == c["ended_at"]
+    conn.execute("UPDATE charges SET energy_kwh=8.35")
+    assert recorder.repair_repeated_reports(conn) == 0  # once per database
+    assert recorder.repair_repeated_reports(conn, vid) == 1  # but on request (data-quality card) again
 
 
 # ------------------------------------------------------------------ events
