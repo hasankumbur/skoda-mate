@@ -61,6 +61,10 @@ def test_a_poll_publishes_the_profile_with_the_state():
     args, kwargs = p.publisher.calls[-1]
     assert args[0] == VIN and kwargs["profile"]["drivetrain"] == "bev"
     assert kwargs["profile"]["can_charge"] is True and kwargs["profile"]["has_fuel"] is False
+    assert args[1]["asleep"] is False  # reported a minute ago
+    clock.advance(SILENT_AFTER_S + 60)
+    run(p.poll(VIN))  # the same "charging" report, now half an hour old
+    assert p.publisher.calls[-1][0][1]["asleep"] is True and p.publisher.calls[-1][0][1]["charging"] is True
 
 
 def test_intervals_active_vs_idle_and_user_overrides():

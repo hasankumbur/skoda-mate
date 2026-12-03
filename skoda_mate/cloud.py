@@ -168,4 +168,4 @@ class Cloud:
                 vid = self.conn.execute("SELECT id FROM vehicles WHERE vin=?", (vin,)).fetchone()
                 last = recorder.last_snapshot(self.conn, vid["id"]) if vid else None
                 if last:
-                    pub.publish_state(vin, dict(last), profile=self.vehicle_profile(vin))
+                    pub.publish_state(vin, {**dict(last), "asleep": p.asleep(vin)}, profile=self.vehicle_profile(vin))

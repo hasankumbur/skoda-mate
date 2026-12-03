@@ -63,6 +63,9 @@ BINARY = [
     ("trunk_open", "Trunk open", "opening"), ("bonnet_open", "Bonnet open", "opening"), ("lights_on", "Lights", "light"),
     ("in_motion", "Driving", "moving"),
     ("climate_on", "Climate running", "running"),  # derived from climate_state, see state_values
+    # not a car value: the poller's "the last report shows an active state but is old" (poller.asleep). The car's own
+    # values stay as reported; with this, "Charging and not Probably asleep" is a charge that is really going on.
+    ("asleep", "Probably asleep", None),
 ]
 # What only a high-voltage battery or a fuel tank can report. A profile flags the ones to leave out.
 BATTERY_SENSORS = frozenset({"soc", "range_km", "charge_power_kw", "target_soc", "remaining_min", "charge_state",

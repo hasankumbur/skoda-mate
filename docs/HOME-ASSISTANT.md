@@ -136,7 +136,13 @@ profile is still unknown Mate keeps every entity rather than hide one the car ma
 re-announces the car and removes the entities it no longer has.
 
 **Binary sensors**: Charging, Plug connected, Plug locked (charge-capable cars); Doors open, Windows open, Trunk open,
-Bonnet open, Lights, Driving, Climate running, Unlocked. The lock state is **read-only** because the Škoda API cannot lock or unlock the car.
+Bonnet open, Lights, Driving, Climate running, Unlocked, Probably asleep. The lock state is **read-only** because the Škoda API cannot lock or unlock the car.
+
+**Probably asleep** (`asleep`) is Mate's own, not the car's: on when the car's last report shows charging, climate or
+driving but is more than 30 minutes old. A car that falls asleep right after a charge keeps "charging, 3 kW" at Škoda
+until it wakes up, and every value above stays as the car reported it. So an automation or an energy sensor built on
+*Charging* or *Charging power* should also check that *Probably asleep* is off; *Last update from car* says how old
+the report is. It is the same rule as the "Probably asleep" in the dashboard header.
 
 **Position**: a *device tracker*, so the car appears on the Home Assistant map.
 

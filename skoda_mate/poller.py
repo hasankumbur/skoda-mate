@@ -176,7 +176,9 @@ class Poller:
             r.follow_up = None
         if self.publisher:
             try:
-                self.publisher.publish_state(vin, parsed.snapshot, parsed.sections, profile=profile.as_dict(prof))
+                # with "Probably asleep" next to the car's values, so Home Assistant can tell an old "charging" from a real one
+                self.publisher.publish_state(vin, {**parsed.snapshot, "asleep": self.asleep(vin)}, parsed.sections,
+                                             profile=profile.as_dict(prof))
             except Exception:  # an MQTT hiccup must never stop polling
                 _LOG.exception("MQTT publish failed")
         self._emit(r, events)  # after the state, so a consumer of an event sees the car as it is now
@@ -184,7 +186,7 @@ class Poller:
 
     def asleep(self, vin: str) -> bool:
         """The last report shows an active state (charging, climate, driving) but is older than SILENT_AFTER_S: the car
-        has most likely fallen asleep, and that state may be out of date. Shown in the dashboard header."""
+        has most likely fallen asleep, and that state may be out of date. Shown in the header, published to MQTT."""
         r = self.rt.get(vin)
         return bool(r and r.reported_active and self.silent(r.captured_at))
 
