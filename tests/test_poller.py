@@ -6,7 +6,7 @@ import pytest
 
 from skoda_mate import commands, recorder, schema, store
 from skoda_mate.client import ApiError, RateInfo
-from skoda_mate.poller import SILENT_AFTER_S, Poller
+from skoda_mate.poller import AFTER_WAKE_S, SILENT_AFTER_S, Poller
 
 from .fixtures import BEV, TS, VIN, bev
 from .helpers import Clock, FakeApi
@@ -221,6 +221,71 @@ def test_a_quiet_car_is_never_asleep():
     run(p.poll(VIN))
     clock.advance(SILENT_AFTER_S + 1)
     assert p.status(VIN)["asleep"] is False  # nothing to be wrong about: parked cars report rarely anyway
+
+
+def test_wake_up_sends_the_charge_mode_the_car_already_has():
+    p, api, conn, clock, vid = setup()
+    run(p.poll(VIN))
+    res = run(p.run_command(VIN, "wake_up"))
+    assert res["ok"] and res["refresh_in"] == AFTER_WAKE_S
+    assert api.calls[-1] == ("op", VIN, "setChargeMode", {"chargeMode": "MANUAL"}, {})
+    assert p.rt[VIN].next_poll == clock.t + AFTER_WAKE_S  # after the minute the car usually needs, not before
+    assert conn.execute("SELECT name FROM commands").fetchone()[0] == "wake_up"
+
+
+def test_wake_up_reads_first_when_the_last_reading_is_old():
+    """The charge mode to send again comes from the last reading. Minutes later it may have been changed in the MyŠkoda
+    app; waking with the old one would undo that. So an older reading is refreshed first: 3 requests instead of 2."""
+    p, api, conn, clock, vid = setup()
+    run(p.poll(VIN))
+    clock.advance(121)
+    p.api.responses = [bev(**{"charging.settings.preferredChargeMode": "TIMER"})]  # changed in the app meanwhile
+    res = run(p.run_command(VIN, "wake_up"))
+    assert res["ok"] and res["read_first"] is True
+    assert api.calls[-2] == ("get", VIN)
+    assert api.calls[-1] == ("op", VIN, "setChargeMode", {"chargeMode": "TIMER"}, {})  # what the car has now
+
+
+def test_wake_up_right_after_a_reading_does_not_read_again():
+    p, api, conn, clock, vid = setup()
+    run(p.poll(VIN))
+    clock.advance(60)
+    n = len(api.calls)
+    assert run(p.run_command(VIN, "wake_up"))["read_first"] is False
+    assert len(api.calls) == n + 1
+
+
+def test_wake_up_sends_nothing_when_the_reading_first_fails():
+    p, api, conn, clock, vid = setup()
+    run(p.poll(VIN))
+    clock.advance(600)
+    api.responses = [err(503, "http-503")]
+    res = run(p.run_command(VIN, "wake_up"))
+    assert res["ok"] is False and not [c for c in api.calls if c[0] == "op"]
+    assert conn.execute("SELECT COUNT(*) FROM commands").fetchone()[0] == 0
+
+
+def test_refresh_right_after_a_command_keeps_the_follow_up_reading():
+    """Seen live: Refresh now 29 s after Wake up found the car still silent and moved the next reading 20 min away, so
+    the report the car sent a few seconds later was never fetched."""
+    p, api, conn, clock, vid = setup([bev(**{"charging.status.state": "READY_FOR_CHARGING"})])
+    run(p.poll(VIN))
+    run(p.run_command(VIN, "wake_up"))
+    clock.advance(29)
+    run(p.poll(VIN, reason="manual"))
+    assert p.rt[VIN].next_poll == clock.t + AFTER_WAKE_S - 29  # the follow-up stands
+    clock.advance(AFTER_WAKE_S - 29)
+    assert run(p.tick()) == 1
+    assert p.rt[VIN].next_poll == clock.t + 1200 and p.rt[VIN].follow_up is None  # done: the normal interval again
+
+
+def test_wake_up_without_a_known_charge_mode_sends_nothing():
+    p, api, conn, clock, vid = setup([bev(**{"charging.settings.preferredChargeMode": None})])
+    run(p.poll(VIN))
+    n = len(api.calls)
+    with pytest.raises(commands.CommandError, match="charge mode"):
+        run(p.run_command(VIN, "wake_up"))
+    assert len(api.calls) == n
 
 
 def test_command_failure_reports_skodas_reason():

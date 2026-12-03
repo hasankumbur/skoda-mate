@@ -82,7 +82,7 @@ export function chargeStateNote(s, lp, ems, tariff, opts) {
     return note(t('Charge mode in evcc is Smart: it charges at full power up to the Min SoC of {min} %, above that only with solar surplus.', { min: v.evccMin }));
   }
   if (v.stale) {
-    return note(t('The car last reported {ago} and has most likely fallen asleep since, so this may be out of date.', { ago: f.ago(s.captured_at) }));
+    return note(t('The car last reported {ago} and has most likely fallen asleep since, so this may be out of date. “Wake up car” at the top asks it to report.', { ago: f.ago(s.captured_at) }));
   }
   if (!v.hint) return null;
   return h('div', { class: 'small muted', role: 'note' },

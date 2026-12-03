@@ -21,7 +21,7 @@ const KINDS = {
   quality_fix: [N_('Data fixed'), 'shield', 'good'], quality_review: [N_('Data reviewed'), 'shield', ''],
 };
 const COMMAND_LABEL = {
-  start_charging: 'Start charging', stop_charging: 'Stop charging', set_charge_limit: 'Set charge limit', set_charge_mode: 'Set charge mode', update_charging_profile: 'Update charging profile',
+  start_charging: 'Start charging', stop_charging: 'Stop charging', set_charge_limit: 'Set charge limit', set_charge_mode: 'Set charge mode', wake_up: 'Wake up car', update_charging_profile: 'Update charging profile',
   start_climate: 'Start climate', stop_climate: 'Stop climate', start_aux_heating: 'Start auxiliary heating', stop_aux_heating: 'Stop auxiliary heating',
   start_ventilation: 'Start ventilation', stop_ventilation: 'Stop ventilation',
   evcc_mode_off: N_('Charge mode in evcc: Off'), evcc_mode_smart: N_('Charge mode in evcc: Smart'), evcc_mode_now: N_('Charge mode in evcc: Fast'),

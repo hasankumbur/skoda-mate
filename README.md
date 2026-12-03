@@ -195,8 +195,18 @@ The API returns **one live reading per request** and a short command list. It ha
   here one automatic read remains, and the 4 reserved requests are still free for commands and *Refresh now*. The
   counter turns amber when no reading slot is left; Mate then waits for Škoda's window to reset or the oldest request
   to age out of the hour (the status line shows when the next check happens). Details are on the **System** page.
-- **Not offered, because the API cannot:** lock/unlock, honk/flash, wake-up, outside temperature, maintenance and
+- **Not offered, because the API cannot:** lock/unlock, honk/flash, outside temperature, maintenance and
   warning lights, battery health (an estimate is shown instead), push updates, sending a destination to the car.
+- **Wake up car (a workaround):** the API has no wake-up either. Until it has, the **Wake up car** button next to
+  *Refresh now* sends the charge mode the car already has. That changes nothing, but it has to reach the car, so the car
+  usually reports within a minute; Mate reads it again after 90 seconds, also when *Refresh now* was pressed in between.
+  It costs up to 3 requests: if Mate's last reading is more than 2 minutes old, it first reads the charge mode set now
+  (it may have been changed in the MyŠkoda app since, and sending the old one would undo that), then sends the
+  wake-up, then reads what the car reports. It needs a car that offers the charge mode command and has reported its
+  charge mode. Petrol and diesel
+  cars have no charge mode, so they get no button. Before the first wake-up a short note says that frequent wake-ups
+  draw on the 12 V battery (the car may then block remote access for a while to protect it); "Do not show this again"
+  lasts in that browser.
 - **Battery capacity** is not reported; enter it in Settings to get energy, consumption and costs. A plug-in hybrid
   needs its own capacity: the global default is meant for electric cars and is not used for it.
 - **Tank size and fuel price** are not reported either; a fuel car needs both in Settings and Prices to turn the fuel

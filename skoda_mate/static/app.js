@@ -174,6 +174,30 @@ async function signOut() {
   location.href = '/login';
 }
 
+// Before a manual wake-up: what it costs the car. "Do not show again" lasts in this browser (a hint, not a setting).
+const WAKE_NOTE_KEY = 'wakeNoteHidden';
+// Why a wake-up by hand costs up to 3 requests (poller.run_command, WAKE_FRESH_S)
+const WAKE_REQUESTS = () => t('It uses up to 3 of your 20 requests per hour: if Mate last read the car more than 2 minutes ago, it first reads the charge mode set now, so that the wake-up sends exactly that one and changes nothing. Then the wake-up itself, and a reading about 90 seconds later to fetch what the car reports.');
+function wakeNoteAccepted() {
+  try { if (localStorage.getItem(WAKE_NOTE_KEY) === '1') return Promise.resolve(true); } catch { /* storage blocked: ask */ }
+  return new Promise((resolve) => {
+    let answer = false;
+    const hide = h('input', { type: 'checkbox' });
+    const body = h('div', { class: 'stack' },
+      h('p', null, t('Waking up now and then is no problem. Frequent wake-ups draw on the car’s 12 V battery, and the car may then block remote access for a while to protect it.')),
+      h('p', { class: 'small muted' }, WAKE_REQUESTS()),
+      h('label', { class: 'b-check' }, hide, h('span', null, t('Do not show this again'))));
+    modal(t('Wake up car'), body, (close) => [
+      button(t('Cancel'), { onClick: close }),
+      button(t('Wake up car'), { kind: 'primary', ic: 'activity', onClick: () => {
+        answer = true;
+        if (hide.checked) { try { localStorage.setItem(WAKE_NOTE_KEY, '1'); } catch { /* storage blocked: asks again next time */ } }
+        close();
+      } }),
+    ], { onClose: () => resolve(answer) });
+  });
+}
+
 function statusLine(o) {
   const p = o?.poller;
   if (!p || !p.known) return t('Not connected');
@@ -215,13 +239,23 @@ function paintHeader() {
     else if (r.ok) toast(t('Updated from Škoda'), 'good');
     else toast(tx(r) || t('Could not refresh'), 'bad');
   }, { ic: 'refresh', size: 'sm', title: t('Reads the car once (uses 1 of your 20 requests per hour)') });
+  // Škoda's API has no wake-up: until it has, Mate sends the charge mode the car already has (commands.py, wake_up)
+  const canWake = o?.commands?.some((c) => c.name === 'wake_up' && c.supported) && !!o?.sections?.charging?.settings?.preferred_mode;
+  const wakeBtn = canWake ? asyncButton(t('Wake up car'), async () => {
+    if (!await wakeNoteAccepted()) return;
+    const r = await api.post(`/api/vehicles/${S.vid}/command`, { name: 'wake_up' });
+    await loadOverview(); paintHeader();
+    if (r.ok) toast(t('Wake-up sent. Mate reads the car again in about a minute.'), 'good');
+    else toast(tx(r) || t('Could not wake up the car'), 'bad');
+  }, { ic: 'activity', size: 'sm',
+    title: `${t('Asks a sleeping car to report. Škoda offers no wake-up command yet, so Mate sends the charge mode the car already has, which changes nothing but has to reach the car.')} ${WAKE_REQUESTS()}` }) : null;
   const dark = (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
   // A link, not a bare number: it says what it counts and leads to the details.
   const used = b ? b.quota_used ?? b.used : 0; // what Škoda counts, as on the System page
   const meter = b ? h('a', { class: ['chip', b.remaining <= 0 ? 'warn' : ''], href: '#/system',
     title: t('Requests to Škoda used this hour: {used} of {max} for reading (the rest is kept for commands). Details on the System page.', { used, max: b.limit - b.reserve }),
     'aria-label': t('{used}/{max} requests used this hour', { used, max: b.limit - b.reserve }) }, icon('signal', { size: 13 }), `${used}/${b.limit - b.reserve}`) : null;
-  mount(els.topbar, title, pick, meter, refreshBtn,
+  mount(els.topbar, title, pick, meter, refreshBtn, wakeBtn,
     h('button', { class: 'btn ghost sm', type: 'button', title: dark ? t('Switch to light theme') : t('Switch to dark theme'),
       'aria-label': dark ? t('Switch to light theme') : t('Switch to dark theme'), onclick: toggleTheme }, icon(dark ? 'sun' : 'moon', { size: 18 })));
 }

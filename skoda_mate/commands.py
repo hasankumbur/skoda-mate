@@ -1,7 +1,8 @@
 """Remote commands the official API offers, with parameter validation and request-body building.
 
 Only what the contract (v1.2.0) defines exists here. In particular there is NO lock/unlock, honk or wake-up:
-the dashboard must not pretend otherwise. A car may support only a subset; `vehicle.operations` says which,
+the dashboard must not pretend otherwise. `wake_up` is a workaround, not an endpoint: it sends the charge mode the car
+already has, which changes nothing but has to reach the car, so the car usually reports within a minute. A car may support only a subset; `vehicle.operations` says which,
 and `check_supported()` enforces it before a request (and a quota slot) is spent.
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ COMMANDS: dict[str, dict] = {
                          "params": {"percent": "int 50-100 (cars usually accept steps of 10)"}},
     "set_charge_mode": {"op": "setChargeMode", "label": "Set charge mode", "group": "charging",
                         "params": {"mode": "one of " + ", ".join(CHARGE_MODES)}},
+    # Until Škoda offers a real wake-up: the charge mode the car reported, sent again (see the module docstring).
+    "wake_up": {"op": "setChargeMode", "label": "Wake up car", "group": "charging"},
     "update_charging_profile": {"op": "updateChargingProfile", "label": "Update charging profile", "group": "charging",
                                 "params": {"profile_id": "int", "name": "str?", "target_soc": "int?",
                                            "max_current": "REDUCED|MAXIMUM?", "auto_unlock": "PERMANENT|OFF?",
@@ -88,9 +91,10 @@ def check_supported(name: str, operations: list[str] | None, params: dict | None
             raise CommandError(message)
 
 
-def build(name: str, params: dict | None, *, spin: str = "", raw_profiles: dict | None = None
-          ) -> tuple[str, dict | None, dict]:
-    """-> (operationId, JSON body or None, path args). Raises CommandError on bad input."""
+def build(name: str, params: dict | None, *, spin: str = "", raw_profiles: dict | None = None,
+          charging: dict | None = None) -> tuple[str, dict | None, dict]:
+    """-> (operationId, JSON body or None, path args). Raises CommandError on bad input. `charging` is the last
+    charging section (normalise), whose charge mode `wake_up` sends again."""
     params = params or {}
     spec = COMMANDS.get(name)
     if spec is None:
@@ -105,6 +109,12 @@ def build(name: str, params: dict | None, *, spin: str = "", raw_profiles: dict 
         if mode not in CHARGE_MODES:
             raise CommandError(messages.CMD_CHARGE_MODE(choices=", ".join(CHARGE_MODES)))
         return op, {"chargeMode": mode}, {}
+    if name == "wake_up":
+        settings = (charging or {}).get("settings") or {}
+        current, available = settings.get("preferred_mode"), settings.get("available_modes") or []
+        if current not in CHARGE_MODES or (available and current not in available):
+            raise CommandError(messages.CMD_WAKE_NO_MODE)
+        return op, {"chargeMode": current}, {}
     if name == "start_climate":
         t = _num(params, "temperature", 15.5, 30)
         body: dict = {"targetTemperature": {"value": round(t * 2) / 2, "unit": "CELSIUS"}}

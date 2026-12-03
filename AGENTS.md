@@ -36,7 +36,8 @@
 ## Rules
 
 - **Official API only.** Talk to `public.api.connect.skoda-auto.cz` through `client.py`; offer only operations in its
-  `OPERATIONS` contract (no lock/unlock, honk or wake-up exists). The myskoda library is end-of-life.
+  `OPERATIONS` contract (no lock/unlock, honk or wake-up exists; the `wake_up` command is a labelled workaround that
+  re-sends the car's own charge mode). The myskoda library is end-of-life.
 - **Request budget.** Škoda allows ~20 requests per hour per car. Every new call goes through the poller's budget
   (`budget.py`); tests use `FakeApi` and fixtures shaped like the OpenAPI schema, never the network.
 - **Secrets** (API key, S-PIN, MQTT password) are stored encrypted with `SecretBox`, and the dashboard password only as a

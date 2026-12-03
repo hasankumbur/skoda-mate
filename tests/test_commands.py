@@ -9,6 +9,18 @@ def test_no_lock_honk_or_wakeup_commands_exist():
     assert not {"lock", "unlock", "honk_flash", "flash", "wakeup"} & set(c.COMMANDS)  # not in the official API
 
 
+def test_wake_up_is_the_charge_mode_command_with_the_cars_own_mode():
+    """No wake-up endpoint exists: the workaround re-sends what the car has, so it changes nothing."""
+    assert c.COMMANDS["wake_up"]["op"] == "setChargeMode"
+    ch = {"settings": {"preferred_mode": "TIMER", "available_modes": ["MANUAL", "TIMER"]}}
+    assert c.build("wake_up", None, charging=ch) == ("setChargeMode", {"chargeMode": "TIMER"}, {})
+    assert c.build("wake_up", {"mode": "MANUAL"}, charging=ch)[1] == {"chargeMode": "TIMER"}  # a mode passed in is ignored
+    for bad in (None, {}, {"settings": {"preferred_mode": None}}, {"settings": {"preferred_mode": "TURBO"}},
+                {"settings": {"preferred_mode": "TIMER", "available_modes": ["MANUAL"]}}):
+        with pytest.raises(c.CommandError):
+            c.build("wake_up", None, charging=bad)
+
+
 def test_simple_bodies():
     assert c.build("start_charging", None) == ("startCharging", None, {})
     assert c.build("set_charge_limit", {"percent": "80"}) == ("setChargingLimit", {"targetStateOfChargeInPercent": 80}, {})

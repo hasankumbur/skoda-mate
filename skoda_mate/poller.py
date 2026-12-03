@@ -26,6 +26,8 @@ DEFAULT_IDLE_S = 1200
 DEFAULT_ACTIVE_S = 300
 MIN_INTERVAL_S = 180  # 20 requests/hour can never be sustained faster than every 180 s
 AFTER_COMMAND_S = 45  # a 202 only means "request performed": look again shortly
+AFTER_WAKE_S = 90  # a woken car reports part by part within about 70 s (charging last): look after that, not before
+WAKE_FRESH_S = 120  # a reading this recent is trusted for the charge mode a wake-up sends again
 # A charging (or climatising, driving) car reports every few minutes. Silent this long, it has most likely fallen asleep
 # and Škoda keeps answering with its last report: asking at the active interval would only spend requests.
 SILENT_AFTER_S = 1800
@@ -47,6 +49,7 @@ class Runtime:
     backoff: int = 60
     active: bool = False
     reported_active: bool = False  # the last report shows an active state, however old that report is
+    follow_up: float | None = None  # when to read again after a command, kept until that reading happened
     operation_params: dict[str, list[str]] | None = None  # see normalise.Parsed.operation_params
     operations: list[str] | None = None
     key_expires_at: str | None = None
@@ -146,6 +149,12 @@ class Poller:
         r.active = r.reported_active and not self.silent(parsed.captured_at)
         idle, active = self.intervals()
         r.next_poll = self.clock() + (active if r.active else idle)
+        if r.follow_up is not None and r.follow_up > self.clock():
+            # a reading before a command's follow-up (Refresh now right after Wake up) must not cancel it: the car may
+            # report only after this reading
+            r.next_poll = min(r.next_poll, r.follow_up)
+        else:
+            r.follow_up = None
         if self.publisher:
             try:
                 self.publisher.publish_state(vin, parsed.snapshot, parsed.sections, profile=profile.as_dict(prof))
@@ -245,8 +254,18 @@ class Poller:
         if r is None:
             raise commands.CommandError(messages.CMD_UNKNOWN_VEHICLE)
         commands.check_supported(name, r.operations, params, r.operation_params)
-        raw = (store.load_sections(self.conn, r.vid).get("profiles") or None)
-        op, body, path_args = commands.build(name, params, spin=self.spin_getter(), raw_profiles=raw)
+        read_first = name == "wake_up" and (r.last_poll_at is None or self.clock() - r.last_poll_at > WAKE_FRESH_S)
+        if read_first:
+            # wake_up sends the charge mode from the last reading: an older one may miss a change made in the
+            # MyŠkoda app since, which the wake-up would undo. Read first (a third request), then send what it says.
+            if r.budget.remaining(command=True) < 2:
+                raise commands.CommandError(messages.CMD_BUDGET(minutes=round(r.budget.wait_s(command=True) / 60) or 1))
+            read = await self.poll(vin, reason="wake")
+            if not read.get("ok"):
+                return read
+        sections = store.load_sections(self.conn, r.vid)
+        op, body, path_args = commands.build(name, params, spin=self.spin_getter(), raw_profiles=sections.get("profiles") or None,
+                                             charging=sections.get("charging"))
         wait = r.budget.wait_s(command=True)
         if wait > 0:
             raise commands.CommandError(messages.CMD_BUDGET(minutes=round(wait / 60) or 1))
@@ -261,9 +280,11 @@ class Poller:
         store.log_call(self.conn, r.vid, now, op, True)
         self._rate(r, res.rate)
         self._log_command(r, name, params, True, None, res.status, None, source)
-        r.next_poll = min(r.next_poll, self.clock() + AFTER_COMMAND_S)  # look again shortly: 202 = "performed", not "done"
+        after = AFTER_WAKE_S if name == "wake_up" else AFTER_COMMAND_S
+        r.follow_up = self.clock() + after
+        r.next_poll = min(r.next_poll, r.follow_up)  # look again shortly: 202 = "performed", not "done"
         self.wake.set()
-        return {"ok": True, "status": res.status, "refresh_in": AFTER_COMMAND_S}
+        return {"ok": True, "status": res.status, "refresh_in": after, "read_first": read_first}
 
     def log_rejected(self, vin: str, name: str, params: dict | None, error: str, source: str) -> None:
         """Record a command Mate refused before sending (unsupported, bad value, budget used up). The dashboard shows that
