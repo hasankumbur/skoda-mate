@@ -20,8 +20,8 @@ It gives one live reading per request (20 requests/hour/car), **no history**. Th
   first use shows a note on the 12 V battery (hidden per browser with `localStorage.wakeNoteHidden`). The poller can
   also send it by itself (`auto_wake` settings, `poller.auto_wake`, logged with source `auto`).
 - `poller.asleep`: the last report shows an active state (charging, climate, driving) but is older than 30 minutes, so
-  the car has most likely fallen asleep and the state may be out of date. `lib/chargestate.js` adds a note for it
-  (`chargeStateView(…).stale`) and tells whether to show the car as charging (`chargeStateView(…).charging`).
+  the car has most likely fallen asleep and the state may be out of date. `lib/chargestate.js` adds a note for it, and
+  lets evcc's live wallbox state win over an old "charging" report at home (`chargeStateView(…).charging`).
 - A missing field means *unknown*, not false/zero. `null` booleans must render as "unknown"/"–", never as "closed"/"off".
 - Gate every control and page on `overview.features`, `overview.parts` and `overview.commands[].supported`; show the
   reason (`parts[x].reason`) instead of hiding silently.

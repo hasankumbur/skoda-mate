@@ -186,6 +186,7 @@ export default async function settings(root, ctx) {
       h('div', { class: 'small muted' }, t('A car that falls asleep right after a charge keeps reporting “charging” until it wakes up. With this on, Mate wakes it once when such a report has had no update for the time below: at most 3 times a day, an hour apart, and only while enough requests are left. Each wake-up costs 2 requests: the wake-up and a reading about 90 seconds later. Mate wakes the car right after a reading, so it already knows the charge mode set now and does not need to read it first.')),
       h('label', { class: 'b-check' }, box, h('span', null, t('Wake up the car automatically'))),
       field(t('Time without a report before waking'), sel),
+      h('div', { class: 'tiny muted' }, t('With evcc set up, a car at home is not woken: evcc already tells whether it charges, and Overview shows that.')),
       h('div', { class: 'tiny muted' }, t('Every wake-up keeps the car’s electronics running for a while and draws on its 12 V battery. Too many and the car blocks remote access for a while to protect it. Only cars that charge are woken.')))];
   }
 

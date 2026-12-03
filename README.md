@@ -210,8 +210,9 @@ The API returns **one live reading per request** and a short command list. It ha
 - **Automatic wake-up (Settings → Polling, off by default, only for cars that charge):** a car that falls asleep right
   after a charge keeps reporting "charging". With this on, Mate wakes it once when such a report has had no update for
   a set time (15 minutes to 4 hours, default 30), at most 3 times a day, an hour apart, and only while at least 2
-  requests are left. It costs 2 requests, not 3: it runs right after a reading, so the charge mode is current. Nothing
-  else is ever woken automatically.
+  requests are left. It costs 2 requests, not 3: it runs right after a reading, so the charge mode is current. With
+  evcc set up, a car whose last position is at home is not woken at all: evcc already tells whether it charges, and
+  Overview shows that. Nothing else is ever woken automatically.
 - **Battery capacity** is not reported; enter it in Settings to get energy, consumption and costs. A plug-in hybrid
   needs its own capacity: the global default is meant for electric cars and is not used for it.
 - **Tank size and fuel price** are not reported either; a fuel car needs both in Settings and Prices to turn the fuel

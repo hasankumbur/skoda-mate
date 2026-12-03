@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 
@@ -457,3 +458,23 @@ def test_an_unknown_charge_mode_never_reaches_the_event_log():
         assert c.post("/api/evcc/loadpoint/mode", json={"mode": "<b>x</b>", "vehicle_id": vid}).status_code == 400
         ev = [e[0] for e in conn.execute("SELECT detail FROM events WHERE vehicle_id=? AND kind='command'", (vid,))]
         assert len(ev) == 1 and ev[0].startswith("evcc_mode failed") and "<b>" not in ev[0]
+
+
+def test_evcc_knows_whether_a_car_at_home_charges_so_it_need_not_be_woken():
+    """poller.auto_wake asks this before waking a silent "charging" report: at home with a readable evcc, the dashboard
+    shows evcc's view, so a wake-up would only cost the 12 V battery."""
+    conn = schema.connect(":memory:")
+    vid = recorder.upsert_vehicle(conn, VIN)
+    home = (52.7868, 9.2409)
+    set_setting(conn, "tariff", json.dumps({"home_lat": 52.7867, "home_lon": 9.2408, "home_radius_m": 150}))
+    ok = httpx.MockTransport(fake_evcc())
+    knows = lambda lat, lon, t=ok: asyncio.run(evcc.knows_charging(conn, vid, lat, lon, t))  # noqa: E731
+    assert knows(*home) is False  # evcc not set up
+    set_setting(conn, "evcc", json.dumps({"enabled": True, "url": "http://evcc.local:7070", "vehicles": {str(vid): "Skoda Enyaq 60"}}))
+    assert knows(*home) is True
+    assert knows(52.5, 13.4) is False  # away from home evcc knows nothing about the car
+    assert knows(None, None) is False  # no position: no guess
+    down = httpx.MockTransport(lambda request: httpx.Response(503))
+    assert knows(*home, t=down) is False  # evcc unreadable: the car's own rule applies
+    set_setting(conn, "evcc", json.dumps({"enabled": True, "url": "http://evcc.local:7070", "vehicles": {str(vid): "Someone else"}}))
+    assert knows(*home) is False  # the linked evcc vehicle is at none of evcc's wallboxes

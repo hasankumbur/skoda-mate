@@ -11,7 +11,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from . import automation, commands, costs, ha_mqtt, ha_values, mqtt_config, profile, recorder, webhooks
+from . import automation, commands, costs, evcc, ha_mqtt, ha_values, mqtt_config, profile, recorder, webhooks
 from .client import SkodaApi
 from .config import Config
 from .poller import Poller
@@ -58,6 +58,8 @@ class Cloud:
             if vin not in p.rt:
                 p.add_vehicle(vin, vid)
         p.on_events = self.dispatch
+        # automatic wake-up skips a car evcc already reports on (needs no transport: without evcc set up it asks nobody)
+        p.evcc_knows = lambda vid, lat, lon: evcc.knows_charging(self.conn, vid, lat, lon)
         p.publisher = self._make_publisher(p)
         if p.publisher:
             for vin in vins:

@@ -340,6 +340,28 @@ def test_auto_wake_is_spaced_and_capped_per_day():
     assert len(sent) == AUTO_WAKE_PER_DAY
 
 
+def test_auto_wake_skips_a_car_evcc_already_reports_on():
+    """With evcc able to tell (car at home, evcc readable) the dashboard already shows whether it charges: no wake-up."""
+    p, api, conn, clock, vid = setup()
+    auto_wake_on(conn)
+    asked = []
+
+    async def evcc_says(answer, vid_, lat, lon):
+        asked.append((vid_, lat, lon))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    run(p.poll(VIN))
+    for answer, woken in ((True, False), (RuntimeError("evcc down"), True)):
+        p.evcc_knows = lambda v, la, lo, a=answer: evcc_says(a, v, la, lo)
+        clock.advance(31 * 60)
+        p.rt[VIN].next_poll = clock.t
+        assert (run(p.tick()) == 2) is woken
+    assert asked[0] == (vid, 50.11, 8.68)  # asked with the car's last position
+    assert [c[2] for c in api.calls if c[0] == "op"] == ["setChargeMode"]  # only once evcc could not tell
+
+
 def test_auto_wake_leaves_the_last_requests_alone():
     p, api, conn, clock, vid = setup()
     auto_wake_on(conn)

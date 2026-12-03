@@ -378,12 +378,25 @@ assert.equal(evccPausedAt({ ...lp, error: 'unreachable' }, chargeError), null, '
   assert.equal(show(atHome, { ...gone, at_wallbox: false }, false, home), 'car', 'the car is at none of evcc\'s wallboxes');
   assert.equal(show(atHome, lp, false, home), 'evcc', 'still connected: evcc\'s pause as before');
   assert.equal(show({ ...atHome, charge_state: 'CONNECT_CABLE' }, gone, false, home), 'car', 'the car already says so');
-  // A car that fell asleep after a charge: Škoda keeps the last report ("charging") until the car wakes up.
-  const at = (s, l, opts = {}) => chargeStateView(s, l, false, home, opts);
+  // A charge that ended while the car slept: Škoda keeps the last report ("charging") until the car wakes up.
+  const now = Date.parse('2026-12-01T15:50:00Z');
+  const at = (s, l, opts = {}) => chargeStateView(s, l, false, home, { now, ...opts });
   const charging = { charge_state: 'CHARGING', charging: true, soc: 75, lat: err.lat, lon: err.lon, captured_at: '2026-12-01T13:52:30Z' };
+  const fresh = { ...charging, captured_at: '2026-12-01T15:45:00Z' };
+  const idle = { ...lp, mode: 'now' };  // connected, not charging (no Smart pause)
+  assert.deepEqual(at(charging, idle), { show: 'idle', charging: false, evccMin: null, hint: false, stale: false },
+    'silent for two hours at home, evcc not charging: not charging');
+  assert.equal(at(charging, lp).show, 'idle', 'in Smart …');
+  assert.equal(at(charging, lp).evccMin, 50, '… with evcc\'s pause label next to it');
+  assert.equal(at(fresh, idle).show, 'car', 'a report minutes old: evcc may not have caught up, the car wins');
+  assert.equal(at(charging, { ...idle, charging: true }).show, 'car', 'evcc charges too');
+  assert.equal(at({ ...charging, lat: 52.5, lon: 13.4 }, idle).show, 'car', 'away from home evcc says nothing');
+  assert.equal(at(charging, { ...idle, error: 'unreachable' }).show, 'car', 'evcc unreadable: no guess');
+  assert.equal(at(charging, gone).show, 'unplugged', 'silent and evcc sees no car: the cable is out');
+  assert.equal(at(fresh, gone).show, 'car', 'but not right after the car said it charges');
   assert.equal(at(charging, null).stale, false, 'without the poller\'s word the car\'s report stands');
   assert.deepEqual(at(charging, null, { asleep: true }), { show: 'car', charging: true, evccMin: null, hint: false, stale: true },
-    'the poller says the car sleeps: still "charging", with the note that it may be out of date');
+    'no evcc, the poller says the car sleeps: still "charging", with the note that it may be out of date');
   assert.equal(at({ ...charging, charge_state: 'READY_FOR_CHARGING', charging: false }, null, { asleep: true }).stale, false,
     'only a charging report is called out of date here');
 }

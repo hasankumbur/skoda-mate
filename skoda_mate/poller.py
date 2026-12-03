@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -75,6 +75,8 @@ class Poller:
     def __init__(self, conn, api, *, spin_getter=None, publisher=None, clock=time.time, utcnow=None):
         self.conn, self.api, self.publisher, self.clock = conn, api, publisher, clock
         self.on_events: Callable[[int, list[dict]], None] | None = None  # MQTT events and webhooks (see cloud.py)
+        # (vehicle id, lat, lon) -> whether evcc can tell if the car charges (evcc.knows_charging; set in cloud.py)
+        self.evcc_knows: Callable[[int, float | None, float | None], Awaitable[bool]] | None = None
         self.spin_getter = spin_getter or (lambda: "")
         self.utcnow = utcnow or (lambda: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(self.clock())))
         self.rt: dict[str, Runtime] = {}
@@ -196,6 +198,17 @@ class Poller:
             return False
         return self.clock() - at > SILENT_AFTER_S
 
+    async def _evcc_knows(self, r: Runtime) -> bool:
+        """Asked anew at every chance: evcc may go offline, or the car may leave home, and then a wake-up is due after all."""
+        if self.evcc_knows is None:
+            return False
+        snap = recorder.last_snapshot(self.conn, r.vid)
+        try:
+            return await self.evcc_knows(r.vid, snap["lat"] if snap else None, snap["lon"] if snap else None)
+        except Exception:  # evcc trouble must never stop polling; without its word the car's own rule applies
+            _LOG.exception("could not ask evcc about %s", r.vin)
+            return False
+
     def _reading_failed(self, r: Runtime, kind: str | None) -> None:
         """Readings only: a refused command says nothing about whether the car can be read."""
         r.failures += 1
@@ -272,6 +285,8 @@ class Poller:
         if (now - reported < after_min * 60 or len(r.auto_wakes) >= AUTO_WAKE_PER_DAY
                 or (r.auto_wakes and now - max(r.auto_wakes) < AUTO_WAKE_GAP_S)
                 or r.budget.remaining(command=True) < AUTO_WAKE_NEEDS):
+            return 0
+        if await self._evcc_knows(r):  # evcc already tells whether it charges: the dashboard shows that, no wake-up needed
             return 0
         r.auto_woken_for = r.captured_at  # one try per silent report, whatever the outcome
         r.auto_wakes.append(now)
