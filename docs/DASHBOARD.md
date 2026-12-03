@@ -17,7 +17,8 @@ It gives one live reading per request (20 requests/hour/car), **no history**. Th
 - **Not available** (never offer, never fake): lock/unlock, honk, a real wake-up, route/speed traces, outside temperature,
   maintenance/warnings, battery health (only an *estimate*), push updates. `overview.unavailable` lists them with reasons.
   The header's *Wake up car* is a workaround and says so: command `wake_up` re-sends the car's own charge mode. Its
-  first use shows a note on the 12 V battery (hidden per browser with `localStorage.wakeNoteHidden`).
+  first use shows a note on the 12 V battery (hidden per browser with `localStorage.wakeNoteHidden`). The poller can
+  also send it by itself (`auto_wake` settings, `poller.auto_wake`, logged with source `auto`).
 - `poller.asleep`: the last report shows an active state (charging, climate, driving) but is older than 30 minutes, so
   the car has most likely fallen asleep and the state may be out of date. `lib/chargestate.js` adds a note for it
   (`chargeStateView(…).stale`) and tells whether to show the car as charging (`chargeStateView(…).charging`).

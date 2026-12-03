@@ -532,6 +532,11 @@ def test_settings_roundtrip_and_validation():
     assert s["ems_pauses"] is False  # off until the user says an energy manager pauses charging
     assert c.put("/api/settings", json={"ems_pauses": True}).json()["ems_pauses"] is True
     assert c.put("/api/settings", json={"units": "km"}).json()["ems_pauses"] is True  # other saves leave it alone
+    assert (s["auto_wake"], s["auto_wake_after_min"]) == (False, 30)  # automatic wake-up: off until switched on
+    s = c.put("/api/settings", json={"auto_wake": True, "auto_wake_after_min": 60}).json()
+    assert (s["auto_wake"], s["auto_wake_after_min"]) == (True, 60)
+    for bad in (10, 241):
+        assert c.put("/api/settings", json={"auto_wake_after_min": bad}).status_code == 400
     assert c.get(f"/api/vehicles/{vid}/overview").json()["vehicle"]["capacity_kwh"] == 77.0
     for bad in ({"poll_idle_s": 10}, {"poll_active_s": 99999}, {"units": "furlongs"}, {"tariff": {"home_kwh": -1}},
                 {"tariff": {"currency": ""} if False else {"home_radius_m": 1}}, {"battery_kwh_default": 5}, {"command_reserve": 99}):

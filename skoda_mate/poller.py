@@ -32,6 +32,14 @@ WAKE_FRESH_S = 120  # a reading this recent is trusted for the charge mode a wak
 # and Škoda keeps answering with its last report: asking at the active interval would only spend requests.
 SILENT_AFTER_S = 1800
 MAX_BACKOFF_S = 1800
+# Automatic wake-up (Settings, off by default): only for a "charging" report the car has gone silent on, once per such
+# report, and sparingly. Every wake-up keeps the car's telematics awake for a while and draws on its 12 V battery; too
+# many and the car blocks remote access to protect it. Nobody publishes a safe number: these limits stay well clear.
+AUTO_WAKE_DEFAULT_MIN = 30
+AUTO_WAKE_MIN_MIN, AUTO_WAKE_MAX_MIN = 15, 240
+AUTO_WAKE_PER_DAY = 3
+AUTO_WAKE_GAP_S = 3600
+AUTO_WAKE_NEEDS = 2  # requests: the command and the reading after it
 
 
 @dataclass
@@ -50,6 +58,9 @@ class Runtime:
     active: bool = False
     reported_active: bool = False  # the last report shows an active state, however old that report is
     follow_up: float | None = None  # when to read again after a command, kept until that reading happened
+    reported_charging: bool = False  # the last report says "charging", however old it is
+    auto_woken_for: str | None = None  # the report (captured_at) an automatic wake-up was last sent for
+    auto_wakes: list[float] = field(default_factory=list)  # when automatic wake-ups were sent (last 24 h)
     operation_params: dict[str, list[str]] | None = None  # see normalise.Parsed.operation_params
     operations: list[str] | None = None
     key_expires_at: str | None = None
@@ -88,6 +99,11 @@ class Poller:
         if "operations" in saved:
             r.operations = saved["operations"].get("list")
             r.operation_params = saved["operations"].get("params")
+        # the day's automatic wake-ups survive a restart, so a restart never allows more of them
+        for (at,) in self.conn.execute("SELECT at FROM commands WHERE vehicle_id=? AND name='wake_up' AND source='auto' "
+                                       "AND at >= datetime('now', '-1 day')", (vid,)).fetchall():
+            with suppress(ValueError, TypeError):
+                r.auto_wakes.append(datetime.fromisoformat(f"{at}+00:00").timestamp())
         return r
 
     def remove_vehicle(self, vin: str) -> None:
@@ -146,6 +162,7 @@ class Poller:
         r.last_error = r.last_error_i18n = r.error_kind = None
         r.backoff, r.polls, r.failures = 60, r.polls + 1, 0
         r.reported_active = normalise.running_actively(parsed)
+        r.reported_charging = bool(parsed.snapshot.get("charging"))
         r.active = r.reported_active and not self.silent(parsed.captured_at)
         idle, active = self.intervals()
         r.next_poll = self.clock() + (active if r.active else idle)
@@ -226,9 +243,44 @@ class Poller:
             if not r.budget.can_spend():
                 r.next_poll = self.clock() + r.budget.wait_s()
                 continue
-            await self.poll(vin)
+            res = await self.poll(vin)
             n += 1
+            if res.get("ok"):
+                n += await self.auto_wake(vin)
         return n
+
+    # ------------------------------------------------------------------ automatic wake-up
+    def auto_wake_config(self) -> tuple[bool, int]:
+        """(on, minutes of silence before waking). Off unless the user switched it on in Settings."""
+        on = store.get_setting(self.conn, "auto_wake", "0") == "1"
+        return on, store.int_setting(self.conn, "auto_wake_after_min", AUTO_WAKE_DEFAULT_MIN, AUTO_WAKE_MIN_MIN, AUTO_WAKE_MAX_MIN)
+
+    async def auto_wake(self, vin: str) -> int:
+        """After a reading: wake a car whose "charging" report has been silent for the configured time, once for that
+        report, at most AUTO_WAKE_PER_DAY times a day and AUTO_WAKE_GAP_S apart, with enough quota left. Only a charging
+        report counts, so a car that cannot charge is never woken. -> requests sent (0 or 1)."""
+        r = self.rt.get(vin)
+        on, after_min = self.auto_wake_config()
+        if r is None or not on or not r.reported_charging or not r.captured_at or r.auto_woken_for == r.captured_at:
+            return 0
+        try:
+            reported = datetime.fromisoformat(r.captured_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0
+        now = self.clock()
+        r.auto_wakes = [t for t in r.auto_wakes if now - t < 86400]
+        if (now - reported < after_min * 60 or len(r.auto_wakes) >= AUTO_WAKE_PER_DAY
+                or (r.auto_wakes and now - max(r.auto_wakes) < AUTO_WAKE_GAP_S)
+                or r.budget.remaining(command=True) < AUTO_WAKE_NEEDS):
+            return 0
+        r.auto_woken_for = r.captured_at  # one try per silent report, whatever the outcome
+        r.auto_wakes.append(now)
+        try:
+            await self.run_command(vin, "wake_up", source="auto")
+        except commands.CommandError as e:  # no charge mode known: nothing was sent
+            self.log_rejected(vin, "wake_up", None, str(e), "auto")
+            return 0
+        return 1
 
     async def run(self) -> None:
         while not self._stop:
@@ -312,6 +364,7 @@ class Poller:
                 "error_kind": r.error_kind, "blocked": r.blocked, "active": r.active, "polls": r.polls,
                 # an active state in a report older than SILENT_AFTER_S: the car has most likely fallen asleep
                 "asleep": self.asleep(vin),
+                "auto_wake": self.auto_wake_config()[0],
                 "next_poll_in": None if r.next_poll == float("inf") else max(0, round(r.next_poll - self.clock())),
                 "interval": {"idle": idle, "active": active}, "budget": r.budget.status(),
                 "key_expires_at": r.key_expires_at, "operations": r.operations}

@@ -1,12 +1,12 @@
 import asyncio
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
 from skoda_mate import commands, recorder, schema, store
 from skoda_mate.client import ApiError, RateInfo
-from skoda_mate.poller import AFTER_WAKE_S, SILENT_AFTER_S, Poller
+from skoda_mate.poller import AFTER_WAKE_S, AUTO_WAKE_PER_DAY, SILENT_AFTER_S, Poller
 
 from .fixtures import BEV, TS, VIN, bev
 from .helpers import Clock, FakeApi
@@ -277,6 +277,78 @@ def test_refresh_right_after_a_command_keeps_the_follow_up_reading():
     clock.advance(AFTER_WAKE_S - 29)
     assert run(p.tick()) == 1
     assert p.rt[VIN].next_poll == clock.t + 1200 and p.rt[VIN].follow_up is None  # done: the normal interval again
+
+
+def auto_wake_on(conn, minutes=30):
+    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('auto_wake','1'),('auto_wake_after_min',?)", (str(minutes),))
+
+
+def reported(minutes_after_fixture):
+    """The BEV fixture, still charging, with the charging part reported that many minutes after the fixture's time."""
+    t = datetime.fromtimestamp(REPORTED + minutes_after_fixture * 60, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return bev(**{"charging.carCapturedTimestamp": t})
+
+
+def test_auto_wake_is_off_unless_switched_on():
+    p, api, conn, clock, vid = setup()
+    run(p.tick())
+    clock.advance(3600)
+    run(p.tick())
+    assert not [c for c in api.calls if c[0] == "op"]
+
+
+def test_auto_wake_wakes_a_silent_charging_report_once():
+    p, api, conn, clock, vid = setup()
+    auto_wake_on(conn)
+    assert run(p.tick()) == 1  # reported a minute ago: nothing to wake
+    clock.advance(28 * 60)
+    p.rt[VIN].next_poll = clock.t
+    assert run(p.tick()) == 1  # silent for 29 min: not yet
+    clock.advance(61)
+    p.rt[VIN].next_poll = clock.t
+    assert run(p.tick()) == 2  # the reading and the wake-up
+    assert api.calls[-1] == ("op", VIN, "setChargeMode", {"chargeMode": "MANUAL"}, {})
+    row = conn.execute("SELECT name, ok, source FROM commands").fetchone()
+    assert tuple(row) == ("wake_up", 1, "auto")
+    assert p.rt[VIN].next_poll == clock.t + AFTER_WAKE_S
+    clock.advance(AFTER_WAKE_S)
+    assert run(p.tick()) == 1  # the car did not answer: the same report is not woken for again
+    clock.advance(4 * 3600)
+    p.rt[VIN].next_poll = clock.t
+    assert run(p.tick()) == 1 and conn.execute("SELECT COUNT(*) FROM commands").fetchone()[0] == 1
+
+
+def test_auto_wake_never_for_a_car_that_is_not_charging():
+    p, api, conn, clock, vid = setup([bev(**{"charging.status.state": "READY_FOR_CHARGING"})])
+    auto_wake_on(conn)
+    clock.advance(3 * 3600)
+    run(p.tick())
+    assert not [c for c in api.calls if c[0] == "op"]
+
+
+def test_auto_wake_is_spaced_and_capped_per_day():
+    p, api, conn, clock, vid = setup()
+    auto_wake_on(conn, 15)
+    sent = []
+    for step in range(12):  # a new silent "charging" report every 40 min, a reading 20 min after each
+        p.api.responses = [reported(step * 40)]
+        clock.t = REPORTED + (step * 40 + 20) * 60
+        p.rt[VIN].next_poll = clock.t
+        if run(p.tick()) == 2:
+            sent.append(step)
+    assert sent == [0, 2, 4]  # at least an hour apart, and no more than AUTO_WAKE_PER_DAY a day
+    assert len(sent) == AUTO_WAKE_PER_DAY
+
+
+def test_auto_wake_leaves_the_last_requests_alone():
+    p, api, conn, clock, vid = setup()
+    auto_wake_on(conn)
+    run(p.poll(VIN))
+    clock.advance(31 * 60)
+    p.rt[VIN].budget.observe(20, 1, clock.t + 600)  # Škoda says one request is left
+    p.rt[VIN].next_poll = clock.t
+    run(p.tick())
+    assert not [c for c in api.calls if c[0] == "op"]
 
 
 def test_wake_up_without_a_known_charge_mode_sends_nothing():
