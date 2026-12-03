@@ -2,7 +2,8 @@
 
 One poll is ONE request (all parts come back together), which makes the 20-requests/hour quota workable:
 a parked car is read every 20 minutes (3/h), a charging/climatising/driving car every 5 (12/h), and four
-slots stay free for commands and the "Refresh now" button. Intervals are tunable in Settings.
+slots stay free for commands and the "Refresh now" button. Intervals are tunable in Settings. A car whose active state
+has not been reported for SILENT_AFTER_S has most likely fallen asleep: it is read at the idle interval again.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from . import automation, commands, messages, normalise, profile, recorder, store
 from .budget import RequestBudget
@@ -24,6 +26,9 @@ DEFAULT_IDLE_S = 1200
 DEFAULT_ACTIVE_S = 300
 MIN_INTERVAL_S = 180  # 20 requests/hour can never be sustained faster than every 180 s
 AFTER_COMMAND_S = 45  # a 202 only means "request performed": look again shortly
+# A charging (or climatising, driving) car reports every few minutes. Silent this long, it has most likely fallen asleep
+# and Škoda keeps answering with its last report: asking at the active interval would only spend requests.
+SILENT_AFTER_S = 1800
 MAX_BACKOFF_S = 1800
 
 
@@ -41,6 +46,7 @@ class Runtime:
     blocked: bool = False  # key rejected (401/403): polling stops until the key is replaced
     backoff: int = 60
     active: bool = False
+    reported_active: bool = False  # the last report shows an active state, however old that report is
     operation_params: dict[str, list[str]] | None = None  # see normalise.Parsed.operation_params
     operations: list[str] | None = None
     key_expires_at: str | None = None
@@ -136,7 +142,8 @@ class Poller:
         r.captured_at, r.last_ok, r.last_poll_at = parsed.captured_at, parsed.snapshot["ts"], now
         r.last_error = r.last_error_i18n = r.error_kind = None
         r.backoff, r.polls, r.failures = 60, r.polls + 1, 0
-        r.active = normalise.running_actively(parsed)
+        r.reported_active = normalise.running_actively(parsed)
+        r.active = r.reported_active and not self.silent(parsed.captured_at)
         idle, active = self.intervals()
         r.next_poll = self.clock() + (active if r.active else idle)
         if self.publisher:
@@ -146,6 +153,22 @@ class Poller:
                 _LOG.exception("MQTT publish failed")
         self._emit(r, events)  # after the state, so a consumer of an event sees the car as it is now
         return {"ok": True, "captured_at": parsed.captured_at, "active": r.active}
+
+    def asleep(self, vin: str) -> bool:
+        """The last report shows an active state (charging, climate, driving) but is older than SILENT_AFTER_S: the car
+        has most likely fallen asleep, and that state may be out of date. Shown in the dashboard header."""
+        r = self.rt.get(vin)
+        return bool(r and r.reported_active and self.silent(r.captured_at))
+
+    def silent(self, captured_at: str | None) -> bool:
+        """The car has not reported for SILENT_AFTER_S (no report time: nothing to judge, not silent)."""
+        if not captured_at:
+            return False
+        try:
+            at = datetime.fromisoformat(captured_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return False
+        return self.clock() - at > SILENT_AFTER_S
 
     def _reading_failed(self, r: Runtime, kind: str | None) -> None:
         """Readings only: a refused command says nothing about whether the car can be read."""
@@ -266,6 +289,8 @@ class Poller:
         return {"known": True, "last_ok": r.last_ok, "captured_at": r.captured_at, "error": r.last_error,
                 "error_i18n": r.last_error_i18n,
                 "error_kind": r.error_kind, "blocked": r.blocked, "active": r.active, "polls": r.polls,
+                # an active state in a report older than SILENT_AFTER_S: the car has most likely fallen asleep
+                "asleep": self.asleep(vin),
                 "next_poll_in": None if r.next_poll == float("inf") else max(0, round(r.next_poll - self.clock())),
                 "interval": {"idle": idle, "active": active}, "budget": r.budget.status(),
                 "key_expires_at": r.key_expires_at, "operations": r.operations}

@@ -1128,6 +1128,7 @@
   "Prices per kWh": {"files":["pages/prices.js"]},
   "Prices per kWh and your home place moved to their own page.": {"files":["pages/settings.js"]},
   "Prices saved": {"files":["pages/prices.js"]},
+  "Probably asleep": {"files":["app.js"]},
   "Profile name": {"files":["pages/control.js"]},
   "Projected distance per year": {"files":["lib/insight-driving.js"]},
   "Projected range": {"files":["lib/rangecard.js"]},
@@ -1322,6 +1323,7 @@
   "The car confirms with the next reading.": {"files":["pages/control.js"]},
   "The car is driving: its position is not reported while moving.": {"files":["pages/map.js"]},
   "The car is not parked. Click the map to choose a place.": {"files":["pages/places.js"]},
+  "The car last reported {ago} and has most likely fallen asleep since, so this may be out of date.": {"files":["lib/chargestate.js"]},
   "The car reports no charging settings.": {"files":["pages/battery.js"]},
   "The charge level is a whole percent, so a loss below one percent is not measurable (below the detection floor).": {"files":["pages/stats.js"]},
   "The chart fills in as Mate reads the car.": {"files":["pages/battery.js","pages/fuel.js","pages/overview.js"]},
@@ -1668,6 +1670,7 @@
   "Škoda offers no charging history. Charges Mate sees live are measured; charges it did not see are inferred from the battery level rising between trips or readings (marked “inferred”, with estimated energy).": {"files":["pages/stats.js"]},
   "Škoda provides no trip history, so nothing from before Mate started is known unless you import it.": {"files":["pages/stats.js"]},
   "Škoda reports remaining": {"files":["pages/system.js"]},
+  "Škoda still has the report the car sent {ago}: the car has not reported since.": {"files":["app.js"]},
   "“Cannot reach …”": {"files":["pages/settings.js"]},
   "“refused the user name or password”": {"files":["pages/settings.js"]},
   "•••••••• (stored; leave empty to keep)": {"files":["pages/settings.js"]}

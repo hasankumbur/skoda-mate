@@ -1,18 +1,21 @@
 import asyncio
 import json
+from datetime import datetime
 
 import pytest
 
 from skoda_mate import commands, recorder, schema, store
 from skoda_mate.client import ApiError, RateInfo
-from skoda_mate.poller import Poller
+from skoda_mate.poller import SILENT_AFTER_S, Poller
 
-from .fixtures import BEV, VIN, bev
+from .fixtures import BEV, TS, VIN, bev
 from .helpers import Clock, FakeApi
+
+REPORTED = datetime.fromisoformat(TS.replace("Z", "+00:00")).timestamp()  # when the fixture car last reported
 
 
 def setup(responses=None, spin=""):
-    clock = Clock()
+    clock = Clock(REPORTED + 60)  # a minute after the car's report: it is awake
     conn = schema.connect(":memory:")
     api = FakeApi(responses, clock)
     p = Poller(conn, api, spin_getter=lambda: spin, clock=clock)
@@ -195,6 +198,29 @@ def test_command_success_is_logged_and_schedules_a_refresh():
     assert c["name"] == "set_charge_limit" and c["ok"] == 1 and json.loads(c["params"]) == {"percent": 70}
     assert p.rt[VIN].next_poll <= clock.t + 45
     assert conn.execute("SELECT detail FROM events WHERE kind='command'").fetchone()[0].startswith("set_charge_limit sent")
+
+
+def test_a_car_silent_while_charging_is_asked_at_the_idle_interval():
+    """Asleep after charging, the car keeps its last report ("CHARGING") at Škoda: asking every 5 min changes nothing."""
+    p, api, conn, clock, vid = setup()
+    run(p.poll(VIN))
+    assert p.rt[VIN].next_poll == clock.t + 300 and p.status(VIN)["asleep"] is False  # reported a minute ago
+    clock.advance(SILENT_AFTER_S)  # the same report, now more than half an hour old
+    run(p.poll(VIN))
+    assert p.rt[VIN].next_poll == clock.t + 1200
+    st = p.status(VIN)
+    assert st["active"] is False and st["asleep"] is True
+    assert recorder.last_snapshot(conn, vid)["charging"] == 1  # what the car reported stays as it was
+    p.api.responses = [bev(**{"charging.carCapturedTimestamp": "2026-11-23T07:31:30Z"})]  # it reports again
+    run(p.poll(VIN))
+    assert p.rt[VIN].next_poll == clock.t + 300 and p.status(VIN)["asleep"] is False
+
+
+def test_a_quiet_car_is_never_asleep():
+    p, api, conn, clock, vid = setup([bev(**{"charging.status.state": "READY_FOR_CHARGING"})])
+    run(p.poll(VIN))
+    clock.advance(SILENT_AFTER_S + 1)
+    assert p.status(VIN)["asleep"] is False  # nothing to be wrong about: parked cars report rarely anyway
 
 
 def test_command_failure_reports_skodas_reason():

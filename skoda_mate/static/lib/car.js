@@ -20,11 +20,11 @@ function silhouette() {
       svg('circle', { cx, cy: 122, r: 9, fill: 'currentColor', opacity: .35 }))));
 }
 
-/** carView(overview) -> element. Uses overview.sections.info.render_url, snapshot flags and the charging state. */
-export function carView(o) {
+/** carView(overview, charging) -> element. Uses overview.sections.info.render_url and the snapshot flags. `charging`:
+ * whether to show the car as charging (lib/chargestate.js knows when an old report says so wrongly). */
+export function carView(o, charging = !!o.snapshot?.charging) {
   const snap = o.snapshot || {};
   const url = o.sections?.info?.render_url;
-  const charging = !!snap.charging;
   const box = h('div', { class: ['carview', charging ? 'charging' : ''] });
   const fallback = () => { box.querySelector('img')?.remove(); if (!box.querySelector('.silhouette')) box.prepend(silhouette()); };
   if (url) {

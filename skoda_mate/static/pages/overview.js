@@ -10,7 +10,7 @@ import { t, tx, tn, N_ } from '../i18n.js';
 import { estimateNote, liveSoc } from '../lib/livesoc.js';
 import { kwhOrFloor, medianLossStat } from '../lib/floor.js';
 import { evccModeControl } from '../lib/evcc.js';
-import { CHARGE_STATE, chargeStateChips, chargeStateNote, unpluggedPerEvcc } from '../lib/chargestate.js';
+import { CHARGE_STATE, chargeStateChips, chargeStateNote, chargeStateView } from '../lib/chargestate.js';
 import { optimistic } from '../lib/optimistic.js';
 import { isoDay } from '../lib/dates.js';
 
@@ -82,19 +82,23 @@ export default async function overview(root, ctx) {
     const hasFuel = !!o.profile?.has_fuel || !!fuel;
     const fuelUnit = f.fuelUnit(o.profile?.fuel_unit);
     const cs = CHARGE_STATE[s.charge_state];
-    const evccUnplugged = unpluggedPerEvcc(s, evccEl?.loadpoint(), o.tariff);
+    const lp = evccEl?.loadpoint(), ems = ctx.settings?.ems_pauses, csOpts = { asleep: !!o.poller?.asleep };
+    // what to show of the charge: evcc may know better than an old report (lib/chargestate.js)
+    const view = chargeStateView(s, lp, ems, o.tariff, csOpts);
+    const evccUnplugged = view.show === 'unplugged';
 
     // --- hero: car + battery
     // Charging is shown once: state line, then power / time left / done at. Nothing repeats the battery number or limit.
     const showLimit = s.target_soc != null && s.target_soc > 0;
-    const togo = s.charging && showLimit && s.soc != null && s.soc < s.target_soc;
+    const togo = view.charging && showLimit && s.soc != null && s.soc < s.target_soc;
     const typeLabel = s.charge_type && s.charge_type !== 'OFF' ? s.charge_type : null;
-    const figs = s.charging ? [
+    const figs = view.charging ? [
       s.charge_power_kw != null ? [f.kw(s.charge_power_kw), t('Power'), false] : null,
       s.remaining_min != null ? [f.duration(s.remaining_min), showLimit ? t('Until {soc} %', { soc: Math.round(s.target_soc) }) : t('Time left'), true] : null,
       ch?.fully_charged_at ? [f.time(ch.fully_charged_at), t('Done at'), false] : null,
     ].filter(Boolean) : [];
-    const live = hasBattery ? liveSoc(s, o.vehicle?.capacity_kwh) : null;
+    // no projection from a report the car has most likely stopped giving updates on
+    const live = hasBattery && view.charging && !view.stale ? liveSoc(s, o.vehicle?.capacity_kwh) : null;
     const shownSoc = live ? live.soc : s.soc;
     const estNote = estimateNote(live, s);
     const batteryCol = h('div', { class: 'stack' },
@@ -110,13 +114,13 @@ export default async function overview(root, ctx) {
         // the car's own total (never electric + fuel added up by Mate); for a car with only fuel it equals the fuel range
         s.total_range_km != null && hasBattery ? h('div', { class: 'small' }, `${t('Total range')}: ${f.km(s.total_range_km)}`) : null,
         fuelNeeds(o)) : null,
-      canCharge && cs && s.charging ? h('div', { class: 'status-line' }, icon('bolt', { size: 16 }), t(cs[0]), typeLabel ? [h('span', { class: 'sep' }, '·'), h('span', { class: 'meta' }, typeLabel)] : null)
-        : canCharge && cs ? h('div', { class: 'row' }, ...chargeStateChips(s, evccEl?.loadpoint(), ctx.settings?.ems_pauses, o.tariff), typeLabel ? chip(typeLabel, '') : null) : null,
-      canCharge ? chargeStateNote(s, evccEl?.loadpoint(), ctx.settings?.ems_pauses, o.tariff) : null,
+      canCharge && cs && view.charging ? h('div', { class: 'status-line' }, icon('bolt', { size: 16 }), t(cs[0]), typeLabel ? [h('span', { class: 'sep' }, '·'), h('span', { class: 'meta' }, typeLabel)] : null)
+        : canCharge && cs ? h('div', { class: 'row' }, ...chargeStateChips(s, lp, ems, o.tariff, csOpts), typeLabel && view.show !== 'idle' ? chip(typeLabel, '') : null) : null,
+      canCharge ? chargeStateNote(s, lp, ems, o.tariff, csOpts) : null,
       figs.length ? h('div', { class: 'figs', style: { gridTemplateColumns: `repeat(${figs.length}, minmax(0, 1fr))` } },
         ...figs.map(([n, l, lead]) => h('div', { class: ['fig', lead ? 'lead' : ''] }, h('span', { class: 'n' }, n), h('span', { class: 'l' }, l)))) : null,
       !hasBattery && !fuel ? h('div', { class: 'muted' }, t('No battery or fuel data reported by this car.')) : null);
-    const hero = card(null, h('div', { class: 'grid g2', style: { alignItems: 'center' } }, carView(o), batteryCol), { cls: 'hero' });
+    const hero = card(null, h('div', { class: 'grid g2', style: { alignItems: 'center' } }, carView(o, view.charging), batteryCol), { cls: 'hero' });
 
     // --- stat row
     const stats = h('div', { class: 'grid auto' },
@@ -198,7 +202,7 @@ export default async function overview(root, ctx) {
     const quick = [];
     const unplugged = s.plug_connected === false || evccUnplugged;  // evcc may know before the car reports it
     const aux = ['HEATING_AUXILIARY', 'VENTILATION'].includes(cl?.state);
-    const chargingOn = opt.isOn('charging', s.charging);
+    const chargingOn = opt.isOn('charging', view.charging);
     const climateOn = opt.isOn('climate', !!cl?.running && !aux), ventOn = opt.isOn('vent', !!cl?.running && cl?.state === 'VENTILATION');
     // one toggle per function; Start is disabled (with the reason in its tooltip) when the car cannot do it right now
     if (feat.charge_control?.available) quick.push(chargingOn ? asyncButton(t('Stop charging'), call('stop_charging', undefined, 'charging', false), { ic: 'stop', kind: 'danger' })

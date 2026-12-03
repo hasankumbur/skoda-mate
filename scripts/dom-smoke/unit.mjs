@@ -361,9 +361,9 @@ assert.equal(evccPausedAt({ ...lp, error: 'unreachable' }, chargeError), null, '
   assert.equal(view(err, null, false).hint, true, 'no evcc, switch off: red, with the question about an EMS');
   assert.equal(view(err, { ...lp, mode: 'now' }, false).hint, false, 'with evcc set up for the car there is no EMS question');
   assert.equal(view({ ...err, charge_error_reason: 'NO_GRID_VOLTAGE' }, null, false).hint, false, 'no question for other errors');
-  assert.deepEqual(view({ charge_state: 'CHARGING_INTERRUPTED', soc: 62, lat: err.lat, lon: err.lon }, lp, false), { show: 'car', evccMin: 50, hint: false },
+  assert.deepEqual(view({ charge_state: 'CHARGING_INTERRUPTED', soc: 62, lat: err.lat, lon: err.lon }, lp, false), { show: 'car', charging: false, evccMin: 50, hint: false, stale: false },
     'an interruption keeps the car state, with the evcc label next to it');
-  assert.deepEqual(view({ charge_state: 'CHARGING', soc: 62 }, null, true), { show: 'car', evccMin: null, hint: false }, 'charging: nothing changes');
+  assert.deepEqual(view({ charge_state: 'CHARGING', charging: true, soc: 62 }, null, true), { show: 'car', charging: true, evccMin: null, hint: false, stale: false }, 'charging: nothing changes');
   // The cable pulled at home: evcc sees it live, the car only reports it when it wakes up.
   const atHome = { ...err, lat: 52.7868, lon: 9.2409 };
   const gone = { ...lp, connected: false };
@@ -378,6 +378,14 @@ assert.equal(evccPausedAt({ ...lp, error: 'unreachable' }, chargeError), null, '
   assert.equal(show(atHome, { ...gone, at_wallbox: false }, false, home), 'car', 'the car is at none of evcc\'s wallboxes');
   assert.equal(show(atHome, lp, false, home), 'evcc', 'still connected: evcc\'s pause as before');
   assert.equal(show({ ...atHome, charge_state: 'CONNECT_CABLE' }, gone, false, home), 'car', 'the car already says so');
+  // A car that fell asleep after a charge: Škoda keeps the last report ("charging") until the car wakes up.
+  const at = (s, l, opts = {}) => chargeStateView(s, l, false, home, opts);
+  const charging = { charge_state: 'CHARGING', charging: true, soc: 75, lat: err.lat, lon: err.lon, captured_at: '2026-12-01T13:52:30Z' };
+  assert.equal(at(charging, null).stale, false, 'without the poller\'s word the car\'s report stands');
+  assert.deepEqual(at(charging, null, { asleep: true }), { show: 'car', charging: true, evccMin: null, hint: false, stale: true },
+    'the poller says the car sleeps: still "charging", with the note that it may be out of date');
+  assert.equal(at({ ...charging, charge_state: 'READY_FOR_CHARGING', charging: false }, null, { asleep: true }).stale, false,
+    'only a charging report is called out of date here');
 }
 
 // ------------------------------------------------------------------ optimistic Start/Stop toggles (Overview, Control)

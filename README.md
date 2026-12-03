@@ -183,7 +183,10 @@ The API returns **one live reading per request** and a short command list. It ha
   energy comes from the rise in battery level, and an unseen end is estimated from the last reading (marked **≈**).
 - **Restarts do not poll early:** Mate waits the normal interval since its last request.
 - **Quota: about 20 requests per hour per car.** Parked: every 20 minutes. Charging, climatising or driving: every 5
-  minutes. Settings can change the intervals, never below what Škoda allows. 4 requests stay reserved for commands and
+  minutes, but only while the car keeps reporting. A car that falls asleep during or right after a charge stops
+  reporting, and Škoda keeps answering with its last report ("charging"). After 30 minutes without a report Mate goes
+  back to every 20 minutes, the header says the car is probably asleep, and the charge state carries a note that it may
+  be out of date. Settings can change the intervals, never below what Škoda allows. 4 requests stay reserved for commands and
   *Refresh now*. Škoda's `RateLimit-*` headers are authoritative in both directions: its quota window resets on its own
   schedule, so it may allow more than a sliding hour of Mate's calls suggests. Mate's own log of calls is the cautious
   fallback before the first answer, after the window Škoda described has ended, and if a header is missing.

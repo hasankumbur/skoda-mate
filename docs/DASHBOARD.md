@@ -16,6 +16,9 @@ It gives one live reading per request (20 requests/hour/car), **no history**. Th
   point the first point is used), otherwise unknown, never zero.
 - **Not available** (never offer, never fake): lock/unlock, honk, wake-up, route/speed traces, outside temperature,
   maintenance/warnings, battery health (only an *estimate*), push updates. `overview.unavailable` lists them with reasons.
+- `poller.asleep`: the last report shows an active state (charging, climate, driving) but is older than 30 minutes, so
+  the car has most likely fallen asleep and the state may be out of date. `lib/chargestate.js` adds a note for it
+  (`chargeStateView(…).stale`) and tells whether to show the car as charging (`chargeStateView(…).charging`).
 - A missing field means *unknown*, not false/zero. `null` booleans must render as "unknown"/"–", never as "closed"/"off".
 - Gate every control and page on `overview.features`, `overview.parts` and `overview.commands[].supported`; show the
   reason (`parts[x].reason`) instead of hiding silently.

@@ -6,6 +6,7 @@
 //   "charging error". evcc sees the wallbox live: with the car at home and evcc reporting no car connected, that wins.
 import { h } from './dom.js';
 import { chip } from './ui.js';
+import * as f from './format.js';
 import { t, tEnum, N_ } from '../i18n.js';
 import { evccPausedAt } from './evcc.js';
 
@@ -43,38 +44,45 @@ export function unpluggedPerEvcc(s, lp, tariff) {
 
 /** What to show, pure for the unit checks. show: 'unplugged' (evcc: the cable is out, the car has not said so yet),
  * 'evcc' (evcc's pause instead of the error), 'ems' (the error shown as an interruption, as the user asked) or 'car'
- * (the car's state as reported). evccMin: the Min SoC evcc pauses at, or null. hint: a pause-like error nobody
- * explained, so the note asks about an energy manager. */
-export function chargeStateView(s, lp, ems, tariff) {
-  if (unpluggedPerEvcc(s, lp, tariff)) return { show: 'unplugged', evccMin: null, hint: false };
+ * (the car's state as reported). charging: whether to show the car as charging (power, time left). evccMin: the Min
+ * SoC evcc pauses at, or null. hint: a pause-like error nobody explained, so the note asks about an energy manager.
+ * asleep (opts, from the poller): the car's last report shows an active state but is old, so the note says the state
+ * may be out of date. */
+export function chargeStateView(s, lp, ems, tariff, { asleep = false } = {}) {
+  if (unpluggedPerEvcc(s, lp, tariff)) return { show: 'unplugged', charging: false, evccMin: null, hint: false, stale: false };
   const pauseLike = s?.charge_state === 'CHARGING_ERROR' && PAUSE_REASONS.includes(s.charge_error_reason);
   const evccMin = atHome(s, tariff) ? evccPausedAt(lp, s) : null;  // a pause at the home wallbox says nothing elsewhere
-  if (pauseLike && evccMin != null) return { show: 'evcc', evccMin, hint: false };
-  if (pauseLike && ems) return { show: 'ems', evccMin: null, hint: false };
-  return { show: 'car', evccMin, hint: pauseLike && !lp };  // with evcc set up for this car, evcc would have known
+  if (pauseLike && evccMin != null) return { show: 'evcc', charging: false, evccMin, hint: false, stale: false };
+  if (pauseLike && ems) return { show: 'ems', charging: false, evccMin: null, hint: false, stale: false };
+  // with evcc set up for this car, evcc would have known
+  return { show: 'car', charging: !!s?.charging, evccMin, hint: pauseLike && !lp, stale: !!(asleep && s?.charging) };
 }
 
 const pauseChip = () => chip(t('Paused by evcc'), 'info', 'sun');
 
-/** The chips for the charge state. tariff: for the home place. */
-export function chargeStateChips(s, lp, ems, tariff) {
-  const v = chargeStateView(s, lp, ems, tariff);
+/** The chips for the charge state. tariff: for the home place; opts as chargeStateView. */
+export function chargeStateChips(s, lp, ems, tariff, opts) {
+  const v = chargeStateView(s, lp, ems, tariff, opts);
   if (v.show === 'evcc') return [pauseChip()];
   const cs = CHARGE_STATE[{ ems: 'CHARGING_INTERRUPTED', unplugged: 'CONNECT_CABLE' }[v.show] || s.charge_state];
-  return [cs ? chip(t(cs[0]), cs[1], s.charging ? 'bolt' : 'plug') : chip(t('Unknown'), '', 'plug'),
+  return [cs ? chip(t(cs[0]), cs[1], v.charging ? 'bolt' : 'plug') : chip(t('Unknown'), '', 'plug'),
     v.show === 'car' && s.charge_state === 'CHARGING_ERROR' && s.charge_error_reason ? chip(tEnum(s.charge_error_reason), 'bad') : null,
     v.evccMin != null ? pauseChip() : null];
 }
 
-/** The line under the chips: that evcc saw the cable pulled, why evcc pauses, or the question about an energy manager. */
-export function chargeStateNote(s, lp, ems, tariff) {
-  const v = chargeStateView(s, lp, ems, tariff);
+/** The line under the chips: that evcc saw the cable pulled, why evcc pauses, that the car's report is old, or the
+ * question about an energy manager. */
+export function chargeStateNote(s, lp, ems, tariff, opts) {
+  const v = chargeStateView(s, lp, ems, tariff, opts);
+  const note = (text) => h('div', { class: 'tiny muted', role: 'note' }, text);
   if (v.show === 'unplugged') {
-    return h('div', { class: 'tiny muted', role: 'note' }, t('According to evcc, no car is connected to the wallbox. The car will report this the next time it wakes up.'));
+    return note(t('According to evcc, no car is connected to the wallbox. The car will report this the next time it wakes up.'));
   }
   if (v.evccMin != null) {
-    return h('div', { class: 'tiny muted', role: 'note' },
-      t('Charge mode in evcc is Smart: it charges at full power up to the Min SoC of {min} %, above that only with solar surplus.', { min: v.evccMin }));
+    return note(t('Charge mode in evcc is Smart: it charges at full power up to the Min SoC of {min} %, above that only with solar surplus.', { min: v.evccMin }));
+  }
+  if (v.stale) {
+    return note(t('The car last reported {ago} and has most likely fallen asleep since, so this may be out of date.', { ago: f.ago(s.captured_at) }));
   }
   if (!v.hint) return null;
   return h('div', { class: 'small muted', role: 'note' },

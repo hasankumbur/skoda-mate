@@ -180,6 +180,7 @@ function statusLine(o) {
   const parts = [];
   if (p.captured_at) parts.push(t('Car reported {ago}', { ago: f.ago(p.captured_at) }));
   else if (p.last_ok) parts.push(t('Updated {ago}', { ago: f.ago(p.last_ok) }));
+  if (p.asleep) parts.push(t('Probably asleep'));  // an active state, but no word from the car for half an hour
   if (p.next_poll_in != null && !p.blocked) parts.push(t('next check in {time}', { time: f.inSeconds(p.next_poll_in) }));
   return parts.join(' · ');
 }
@@ -204,11 +205,14 @@ function paintHeader() {
   // a visible pill (car icon + name + chevron), so switching cars is discoverable
   const pick = pickSel ? h('label', { class: 'carpick', title: t('Switch car') }, icon('car', { size: 16 }), pickSel, icon('down', { size: 14 })) : null;
   const refreshBtn = asyncButton(t('Refresh now'), async () => {
+    const before = S.overview?.poller?.captured_at;
     const r = await api.post(`/api/vehicles/${S.vid}/refresh`);
     await loadOverview(); paintHeader(); paintBanners();
     // the user asked for a fresh reading: every page reloads as after a tick that brought news
     S.ticks.forEach((fn) => { try { fn(true); } catch (e) { console.error(e); } });
-    if (r.ok) toast(t('Updated from Škoda'), 'good');
+    // Škoda answers with the car's last report: a sleeping car's stays the same, however often Mate asks
+    if (r.ok && r.captured_at && r.captured_at === before) toast(t('Škoda still has the report the car sent {ago}: the car has not reported since.', { ago: f.ago(r.captured_at) }), 'info');
+    else if (r.ok) toast(t('Updated from Škoda'), 'good');
     else toast(tx(r) || t('Could not refresh'), 'bad');
   }, { ic: 'refresh', size: 'sm', title: t('Reads the car once (uses 1 of your 20 requests per hour)') });
   const dark = (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
