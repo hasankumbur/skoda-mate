@@ -310,7 +310,7 @@ def _close_open_charges(conn, vid: int, now_iso: str) -> int:
 
 
 def _repair_charges(conn, vid: int, now_iso: str) -> int:
-    return recorder.repair_charge_gaps(conn, vid)
+    return recorder.repair_charge_gaps(conn, vid) + recorder.repair_repeated_reports(conn, vid)
 
 
 def _infer_charges(conn, vid: int, now_iso: str) -> int:

@@ -172,14 +172,40 @@ def open_charge(conn, vid):
     ).fetchone()
 
 
+def _reported(row) -> str:
+    """When the car made this report (its `captured_at`), else when Mate read it. A sleeping car's report comes back
+    unchanged at every poll: only the car's own time says how old the power and battery level in it are. In Mate's
+    own time format (whole seconds, +00:00), as every stored time, since times are compared as text in SQL."""
+    return _stamp(row["captured_at"]) or row["recorded_at"]
+
+
+def _stamp(t: str | None) -> str | None:
+    """A time as Mate stores it: '2026-12-01T13:52:30+00:00' (the car writes '…30.848Z')."""
+    return _dt(t).replace(microsecond=0).isoformat() if t else None
+
+
 def _charge(conn, vid, prev, s):
     ts, charging = s["ts"], bool(s.get("charging"))
+    at = _stamp(s.get("captured_at")) or ts  # this report's time (see _reported)
     cur = open_charge(conn, vid)
     power = s.get("charge_power_kw") or 0.0
-    if charging and cur is None:
+    if cur is not None and charging and prev is not None and s.get("captured_at") and prev["captured_at"] == s["captured_at"]:
+        return  # the same report again (the car sleeps): it says nothing new, and its power must not be counted again
+    if (cur is not None and charging and prev is not None and prev["charging"] and _hours(_reported(prev), at) > STALE_CHARGE_H
+            and _hours(prev["recorded_at"], ts) <= MAX_GAP_H):
+        # Hours without a word between two "charging" reports while Mate kept asking: the car fell asleep with
+        # "charging" in its last report (an energy manager paused it when there was no longer enough sun), and this is
+        # the next charge. Close the old one at that report. (A hole in Mate's own readings is different: the car may
+        # have charged all through it.)
+        _close_charge(conn, vid, cur, cur["energy_kwh"] or 0.0, prev["soc"] if prev["soc"] is not None else cur["end_soc"],
+                      _reported(prev), False)
+        cur = None
+        start_soc = prev["soc"]  # nothing happened in between: the level the car last reported
+    else:
         start_soc = s.get("soc")
         if prev is not None and prev["charging"] == 0 and prev["soc"] is not None and _hours(prev["recorded_at"], ts) <= 0.5:
             start_soc = prev["soc"]  # the SoC just before we noticed the charge starting
+    if charging and cur is None:
         place = places.match(conn, s.get("lat"), s.get("lon"))
         conn.execute(
             "INSERT INTO charges(vehicle_id,started_at,start_soc,end_soc,max_power_kw,charge_type,lat,lon,address,"
@@ -193,8 +219,9 @@ def _charge(conn, vid, prev, s):
     kwh, eff = battery_kwh(conn, vid), _efficiency(conn, vid)
     soc = s.get("soc") if s.get("soc") is not None else cur["end_soc"]
     energy = cur["energy_kwh"] or 0.0
-    if prev is not None:
-        energy += _step_energy(prev, {"recorded_at": ts, "soc": s.get("soc"), "charge_power_kw": power}, kwh, eff)
+    if prev is not None:  # between the two reports, not the two polls: a repeated report adds no time
+        energy += _step_energy({"recorded_at": _reported(prev), "soc": prev["soc"], "charge_power_kw": prev["charge_power_kw"]},
+                               {"recorded_at": at, "soc": s.get("soc"), "charge_power_kw": power}, kwh, eff)
     if charging:
         conn.execute("UPDATE charges SET energy_kwh=?, end_soc=?, max_power_kw=MAX(max_power_kw,?),"
                      " charge_type=COALESCE(charge_type,?), target_soc=COALESCE(?,target_soc) WHERE id=?",
@@ -203,22 +230,28 @@ def _charge(conn, vid, prev, s):
     # Not charging now. An omitted state is UNKNOWN (e.g. shortly after a drive), not "ended":
     # only close when the car says something definite, or when it has been silent for too long.
     definite = s.get("charge_state") is not None or s.get("plug_connected") is False
-    last_charging = conn.execute(
-        "SELECT recorded_at, soc, charge_power_kw, remaining_min FROM snapshots WHERE vehicle_id=? AND charging=1 "
-        "ORDER BY recorded_at DESC LIMIT 1", (vid,)).fetchone()
+    # the last report that said "charging", at the car's time (a sleeping car repeats it at every poll)
+    row = conn.execute("SELECT recorded_at, captured_at, soc, charge_power_kw, remaining_min FROM snapshots "
+                       "WHERE vehicle_id=? AND charging=1 ORDER BY id DESC LIMIT 1", (vid,)).fetchone()
+    last_charging = None if row is None else {**dict(row), "recorded_at": _reported(row)}
     stale = last_charging is not None and _hours(last_charging["recorded_at"], ts) > STALE_CHARGE_H
     if not (definite or stale):
         return
+    guess = _estimate_end(last_charging, at, soc, kwh, eff) if last_charging is not None else None
+    ended = guess or (last_charging["recorded_at"] if stale and last_charging is not None and not definite else at)
+    _close_charge(conn, vid, cur, energy, soc, ended, guess is not None)
+
+
+def _close_charge(conn, vid, cur, energy: float, soc, ended: str, estimated: bool) -> None:
+    kwh = battery_kwh(conn, vid)
     batt = None
     if kwh and cur["start_soc"] is not None and soc is not None:
         batt = max(0.0, (soc - cur["start_soc"]) * kwh / 100)
     if energy <= 0 and batt:  # no usable power readings: fall back to the pack-side estimate
         energy = batt
-    guess = _estimate_end(last_charging, ts, soc, kwh, eff) if last_charging is not None else None
-    ended = guess or (last_charging["recorded_at"] if stale and not definite else ts)
     dur = round((_dt(ended) - _dt(cur["started_at"])).total_seconds() / 60)
     conn.execute("UPDATE charges SET energy_kwh=?, energy_battery_kwh=?, end_soc=?, ended_at=?, duration_min=?, end_estimated=? "
-                 "WHERE id=?", (energy, batt, soc, ended, dur, int(guess is not None), cur["id"]))
+                 "WHERE id=?", (energy, batt, soc, ended, dur, int(estimated), cur["id"]))
     _event(conn, vid, ended, "charge_end", f"{energy:.1f} kWh")
     infer_charges(conn, vid)  # a measured charge replaces any inferred one covering the same moments
 
@@ -290,6 +323,60 @@ def repair_charge_gaps(conn, vid: int | None = None) -> int:
 
 
 REPAIRED_PETROL_SOC_KEY = "repaired_petrol_soc"
+REPAIRED_REPEATS_KEY = "repaired_repeated_reports"
+
+
+def repair_repeated_reports(conn, vid: int | None = None) -> int:
+    """Once per database: correct charges recorded before a repeated report was recognised.
+
+    A car that fell asleep with "charging" in its last report got that report back at every poll, and its power was
+    counted again each time (a solar surplus charge paused when there was no longer enough sun showed twice the energy
+    evcc metered), and the charge ended only when the car next reported. The readings are stored, so each charge is
+    replayed over the car's own reports. Only charges with a repeated report are touched. With `vid` it runs on request
+    for that car only, as repair_charge_gaps. Returns how many changed."""
+    if vid is None and conn.execute("SELECT 1 FROM settings WHERE key=?", (REPAIRED_REPEATS_KEY,)).fetchone():
+        return 0
+    q = "SELECT * FROM charges WHERE COALESCE(source,'detected')='detected' AND ended_at IS NOT NULL"
+    found = conn.execute(q + " AND vehicle_id=?", (vid,)) if vid is not None else conn.execute(q)
+    n = sum(_repair_repeats(conn, c) for c in found.fetchall())
+    if vid is None:
+        set_setting(conn, REPAIRED_REPEATS_KEY, "1")
+    conn.commit()
+    return n
+
+
+def _repair_repeats(conn, c) -> int:
+    vid = c["vehicle_id"]
+    snaps = conn.execute("SELECT recorded_at, captured_at, soc, charging, charge_power_kw, remaining_min FROM snapshots "
+                         "WHERE vehicle_id=? AND recorded_at BETWEEN ? AND ? ORDER BY recorded_at, id",
+                         (vid, c["started_at"], c["ended_at"])).fetchall()
+    reports: list = []
+    counted_twice = False  # a repeated "charging" report with power: what made the energy too high
+    for s in snaps:  # each report once, at the car's time
+        if reports and s["captured_at"] and s["captured_at"] == reports[-1]["captured_at"]:
+            counted_twice = counted_twice or bool(s["charging"] and s["charge_power_kw"])
+            continue
+        reports.append(s)
+    last_i = next((i for i in range(len(reports) - 1, -1, -1) if reports[i]["charging"]), None)
+    if not counted_twice or last_i is None:
+        return 0
+    pts = [{"recorded_at": _reported(r), "soc": r["soc"], "charge_power_kw": r["charge_power_kw"],
+            "remaining_min": r["remaining_min"]} for r in reports]
+    kwh, eff = battery_kwh(conn, vid), _efficiency(conn, vid)
+    energy = sum(_step_energy(a, b, kwh, eff) for a, b in zip(pts, pts[1:], strict=False))
+    if energy <= 0 and c["energy_battery_kwh"]:
+        energy = c["energy_battery_kwh"]
+    closing, last_pt = pts[-1], pts[last_i]
+    soc = closing["soc"] if closing["soc"] is not None else c["end_soc"]
+    guess = None if reports[-1]["charging"] else _estimate_end(last_pt, closing["recorded_at"], soc, kwh, eff)
+    ended = guess or (closing["recorded_at"] if not reports[-1]["charging"] else last_pt["recorded_at"])
+    ended = min(ended, c["ended_at"], key=lambda x: _dt(x))
+    dur = round((_dt(ended) - _dt(c["started_at"])).total_seconds() / 60)
+    conn.execute("UPDATE charges SET energy_kwh=?, ended_at=?, duration_min=?, end_estimated=? WHERE id=?",
+                 (energy, ended, dur, int(guess is not None), c["id"]))
+    conn.execute("UPDATE events SET at=?, detail=? WHERE vehicle_id=? AND kind='charge_end' AND at=?",
+                 (ended, f"{energy:.1f} kWh", vid, c["ended_at"]))
+    return 1
 
 
 def repair_petrol_soc(conn) -> int:
@@ -364,9 +451,16 @@ def _anchors(conn, vid, since_iso):
             a.append({"t": t["started_at"], "soc": t["start_soc"], "kind": "drive-start", "lat": t["start_lat"], "lon": t["start_lon"], "place": t["start_place"]})
         if t["end_soc"] is not None:
             a.append({"t": t["ended_at"], "soc": t["end_soc"], "kind": "drive-end", "lat": t["end_lat"], "lon": t["end_lon"], "place": t["end_place"]})
-    for r in conn.execute("SELECT recorded_at, soc, lat, lon, address FROM snapshots WHERE vehicle_id=? AND soc IS NOT NULL AND recorded_at>=? "
-                          "AND (in_motion IS NULL OR in_motion=0)", (vid, since_iso)):
-        a.append({"t": r["recorded_at"], "soc": r["soc"], "kind": "reading", "lat": r["lat"], "lon": r["lon"], "place": r["address"]})
+    seen: set[str] = set()
+    for r in conn.execute("SELECT recorded_at, captured_at, soc, lat, lon, address FROM snapshots WHERE vehicle_id=? AND soc IS NOT NULL "
+                          "AND recorded_at>=? AND (in_motion IS NULL OR in_motion=0) ORDER BY recorded_at, id", (vid, since_iso)):
+        # each report once, at the car's time: a sleeping car's old level repeated at a later poll would look like the
+        # level at that poll, and a rise reported after it like a charge nobody watched (see _reported)
+        if r["captured_at"]:
+            if r["captured_at"] in seen:
+                continue
+            seen.add(r["captured_at"])
+        a.append({"t": _reported(r), "soc": r["soc"], "kind": "reading", "lat": r["lat"], "lon": r["lon"], "place": r["address"]})
     a.sort(key=lambda x: _dt(x["t"]))
     return a
 

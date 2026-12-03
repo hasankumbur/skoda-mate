@@ -8,7 +8,7 @@ Status per leapmotor-mate feature (from its README), checked against the officia
 | leapmotor-mate | Škoda Mate | Status |
 |---|---|---|
 | Overview: live status, battery, range, car picture, map | Overview with Škoda's render, battery **or fuel**, range, charging, doors/windows/lock, climate, position | Done (BEV, PHEV, HEV, petrol, diesel, CNG and LPG are recognised from the API's own fields) |
-| "Is the data fresh / trustworthy" indicator | Header shows when the car last reported and the next check; request budget chip; key-expiry and error banners | Done |
+| "Is the data fresh / trustworthy" indicator | Header shows when the car last reported and the next check, and "probably asleep" when an active state has not been reported for 30 minutes; request budget chip; key-expiry and error banners; *Wake up car* (re-sends the car's own charge mode, as the API has no wake-up) | Done |
 | Trips with route map, distance, energy, efficiency | Trips list/month view, detail with start/end map, electric **and fuel** use, cost, notes, search, CSV | Adapted (derived from odometer + parked/driving, or imported from the app's CSV; no route line, the API gives no position while driving; fuel use needs the tank size) |
 | Trip history from before the app started | CSV import with duplicate protection and export instructions; the trip export uses the app's BEV or PHEV layout and imports back | Done (the app seems to keep only ~7 months) |
 | Consumption measured by the car | Imported trips carry the car's own kWh and kWh/100 km | Adapted |

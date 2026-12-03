@@ -206,6 +206,7 @@ CMD_TIMER_TIME = Template("timer time must be HH:mm")
 CMD_TIMER_TYPE = Template("timer type must be ONE_OFF or RECURRING")
 CMD_TIMER_DAYS = Template("timer days must be MONDAY..SUNDAY")
 CMD_ONE_OFF_DAY = Template("one_off_day must be MONDAY..SUNDAY")
+CMD_WAKE_NO_MODE = Template("Mate does not know the car's charge mode yet, which waking it up sends again.")
 CMD_BUDGET = Template("Škoda's request limit is used up; try again in {minutes} min.")
 
 # ------------------------------------------------------------------ Škoda's answers and the poller

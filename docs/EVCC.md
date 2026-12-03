@@ -84,6 +84,18 @@ changing the charge mode or a SoC are refused ("Demo mode sends nothing over the
   error" for a while. evcc sees the wallbox live: while the car stands at the home place (Places) and evcc reports no
   car connected, Overview and Control show "Cable not connected" with a note that this comes from evcc, and Start
   charging is disabled. Away from home, or without a home place or a position, the car's own state stands.
+- The same goes for a charge that ends while the car sleeps: Škoda keeps its last report ("charging") until the car
+  wakes up. When that report is more than 10 minutes old, the car is at the home place and evcc's wallbox has the car
+  connected but is not charging, Overview and Control show "Plugged in, not charging" with an "According to evcc" chip
+  and a note on when the car last reported, and hide power and time left. If evcc sees no car connected, "Cable not
+  connected" as above, with the same chip. evcc is only this fallback, never the main source: it knows only the home
+  wallbox, says no more than charging yes/no, and cannot tell a guest's car at the wallbox from yours when no evcc
+  vehicle is linked. A fresher report from the car always
+  wins: right after a start evcc may not have caught up yet. The stored readings, the event log, Home Assistant and
+  webhooks keep what the car reported.
+- For the same reason the automatic wake-up (Settings → Polling) leaves such a car alone: while evcc can be read and
+  the car's last position is at the home place, evcc already says whether it charges. Away from home, or with evcc
+  unreachable, a silent "charging" report is woken as without evcc (`evcc.knows_charging`).
 - If evcc cannot be reached, the prices from the last good sync stay and Settings shows the error.
 
 ## Other energy managers

@@ -162,7 +162,32 @@ export default async function settings(root, ctx) {
         await put({ poll_idle_s: Math.round(num(d.idle)), poll_active_s: Math.round(num(d.active)), command_reserve: Math.round(num(d.reserve)) });
         await ctx.refresh(); redraws[3]();
         toast(t('Saved'), 'good');
-      }, { ic: 'check', kind: 'primary' })), { ic: 'clock' });
+      }, { ic: 'check', kind: 'primary' }), autoWakeSection()), { ic: 'clock' });
+  }
+
+  // Automatic wake-up of a car whose "charging" report has gone silent (poller.auto_wake). Only cars that charge can
+  // hang in "charging", so a fleet of petrol and diesel cars does not see it.
+  function autoWakeSection() {
+    const charges = (S.vehicles || []).some((v) => ['bev', 'phev', 'unknown', null].includes(v.drivetrain));
+    if (!charges) return null;
+    const lim = S.auto_wake_limits || { min: 15, max: 240, per_day: 3 };
+    const save = async (body, undo) => {
+      try { await put(body); await ctx.refresh(); toast(t('Saved'), 'good'); } catch (err) { undo(); toast(err.message, 'bad'); }
+    };
+    const box = h('input', { type: 'checkbox', checked: !!S.auto_wake, onchange: (e) => save({ auto_wake: e.target.checked }, () => { e.target.checked = !e.target.checked; }) });
+    const choices = [15, 30, 60, 120, 240].filter((m) => m >= lim.min && m <= lim.max);
+    if (!choices.includes(S.auto_wake_after_min)) choices.push(S.auto_wake_after_min);
+    const sel = h('select', { 'aria-label': t('Time without a report before waking'), onchange: (e) => {
+      const before = S.auto_wake_after_min;
+      save({ auto_wake_after_min: +e.target.value }, () => { e.target.value = before; });
+    } }, ...choices.sort((a, b) => a - b).map((m) => h('option', { value: m, selected: m === S.auto_wake_after_min }, m % 60 ? f.duration(m) : `${m / 60} h`)));
+    return [h('hr', { class: 'b-sep' }), h('div', { class: 'stack' },
+      h('strong', null, t('Wake up a car stuck in “charging”')),
+      h('div', { class: 'small muted' }, t('A car that falls asleep right after a charge keeps reporting “charging” until it wakes up. With this on, Mate wakes it once when such a report has had no update for the time below: at most 3 times a day, an hour apart, and only while enough requests are left. Each wake-up costs 2 requests: the wake-up and a reading about 90 seconds later. Mate wakes the car right after a reading, so it already knows the charge mode set now and does not need to read it first.')),
+      h('label', { class: 'b-check' }, box, h('span', null, t('Wake up the car automatically'))),
+      field(t('Time without a report before waking'), sel),
+      h('div', { class: 'tiny muted' }, t('With evcc set up, a car at home is not woken: evcc already tells whether it charges, and Overview shows that.')),
+      h('div', { class: 'tiny muted' }, t('Every wake-up keeps the car’s electronics running for a while and draws on its 12 V battery. Too many and the car blocks remote access for a while to protect it. Only cars that charge are woken.')))];
   }
 
   // ------------------------------------------------------------ API key, S-PIN

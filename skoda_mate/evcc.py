@@ -302,6 +302,22 @@ async def loadpoint(conn, vehicle_id: int | None = None, transport: httpx.AsyncB
     return {**base, "at_wallbox": True, **lp}
 
 
+async def knows_charging(conn, vehicle_id: int, lat: float | None, lon: float | None,
+                         transport: httpx.AsyncBaseTransport | None = None) -> bool:
+    """Whether evcc can tell right now if this car charges, so waking it to find out is not needed (poller.auto_wake):
+    evcc readable, a wallbox for the car, and the car's last position at the home place. The dashboard then shows
+    evcc's view of a silent "charging" report (lib/chargestate.js, same home rule): plugged in and charging or not, or
+    no car connected. Away from home evcc knows nothing about the car."""
+    lp = await loadpoint(conn, vehicle_id, transport)
+    if not lp.get("available") or lp.get("error") or not lp.get("at_wallbox"):
+        return False
+    from .costs import distance_m, load_tariff  # costs imports this module
+    t = load_tariff(conn)
+    if lat is None or lon is None or t.get("home_lat") is None or t.get("home_lon") is None:
+        return False
+    return distance_m(t["home_lat"], t["home_lon"], lat, lon) <= (t.get("home_radius_m") or 150)
+
+
 def _error(e: Exception) -> dict:
     """{error, error_i18n} for a failed talk with evcc: our own message, or the network error inside one."""
     why = (messages.EVCC_UNREACHABLE(error=f"{type(e).__name__}: {e}"[:250]) if isinstance(e, httpx.HTTPError)

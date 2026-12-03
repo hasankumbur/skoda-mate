@@ -43,6 +43,7 @@ def create_app(cfg: Config | None = None, conn=None, poller: Poller | None = Non
     login = Auth(box.key, conn)
     recorder.repair_charge_gaps(conn)  # once: charges recorded before gaps in the readings were handled (issue #8)
     recorder.repair_petrol_soc(conn)  # once: a hybrid's petrol level stored as battery SoC (issue #75)
+    recorder.repair_repeated_reports(conn)  # once: a sleeping car's repeated "charging" report counted again at each poll
     for v in conn.execute("SELECT id FROM vehicles").fetchall():  # backfill charges that can be read off existing trips/readings
         recorder.infer_charges(conn, v["id"])
     places.assign_all(conn)  # once per start: link rows stored before places existed (or before a place was moved)

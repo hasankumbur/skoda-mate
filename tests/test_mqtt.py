@@ -112,6 +112,18 @@ def test_state_payload_keeps_unknowns_as_null():
     assert p["soc"] == 50 and p["charging"] is False and p["locked"] is None and p["range_km"] is None
 
 
+def test_probably_asleep_is_a_binary_sensor_for_every_car():
+    """A sleeping car's last "charging" keeps coming back from Škoda: next to the car's own values Mate publishes whether
+    that report is probably out of date, so an automation can trust "Charging" only while this is off."""
+    for prof in ({"drivetrain": "bev", "has_battery": True, "can_charge": True}, {"drivetrain": "ice", "has_fuel": True}):
+        items = dict(ha_mqtt.discovery("sm", "VIN1", "Car", profile=prof))
+        p = items["homeassistant/binary_sensor/VIN1/asleep/config"]
+        assert p["name"] == "Probably asleep" and p["unique_id"] == "VIN1_asleep" and "device_class" not in p
+    values = json.loads(ha_mqtt.state_payload({"charging": True, "asleep": True}))
+    assert values["charging"] is True and values["asleep"] is True  # the car's value stays as reported
+    assert json.loads(ha_mqtt.state_payload({"charging": True}))["asleep"] is None  # not known (yet): unknown in HA
+
+
 def test_position_only_when_known():
     assert ha_mqtt.position_payload({"lat": None, "lon": None}) is None  # while driving: keep the last position
     p = json.loads(ha_mqtt.position_payload({"lat": 50.1, "lon": 8.6, "address": "X"}))
